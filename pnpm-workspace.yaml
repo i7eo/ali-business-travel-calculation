@@ -1,0 +1,33 @@
+packages:
+  - "src/aily"
+
+nodeVersion: "26.5.0"
+engineStrict: true
+
+linkWorkspacePackages: true
+saveWorkspaceProtocol: "rolling"
+savePrefix: ""
+
+catalog:
+  "@types/node": "^26.6.12"
+  "npm-run-all2": "^9.1.0"
+  "rimraf": "^6.1.5"
+  "typescript": "^7.1.2"
+  "zod": "^4.6.7"
+  "dayjs": "^1.11.23"
+  "@unimolecule/utils": "^0.1.5"
+
+catalogs:
+  "dx":
+    "tsdown": "^0.23.11"
+    "tsx": "^4.23.16"
+    "vite": "^8.4.4"
+  "test":
+    "@vitest/ui": "^5.1.2"
+    "@vitest/coverage-v8": "^5.1.2"
+    "@testing-library/react": "^16.3.3"
+    "@testing-library/dom": "^10.4.2"
+    "jsdom": "^31.3.0"
+    
+allowBuilds:
+  esbuild: true

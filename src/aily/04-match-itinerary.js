@@ -123,7 +123,7 @@ const PERSON_COLUMNS = Object.freeze({
   "BASE 地": "select",
   适用规则: "select",
   伙食补贴: "select",
-  住宿补贴: "select",
+  是否需要住宿凭证: "select",
   特殊出发城市: "select",
   特殊目的城市: "select",
 });
@@ -1984,8 +1984,11 @@ function reconcileHotels(current, history, input) {
     }
   }
   // 历史既有异常不复制；仅为本期新增退款实际涉及的待核原单保留 E11。
-  const conflicts = new Map(carried.issues.filter((issue) => issue.异常类型 === "E11")
-    .map((issue) => [issue.来源业务编号, issue]));
+  const conflicts = new Map(
+    carried.issues
+      .filter((issue) => issue.异常类型 === "E11")
+      .map((issue) => [issue.来源业务编号, issue]),
+  );
   result.evidence = carried.hotels.map((fields) => {
     // 首项为历史原单，后续是已分配到该原单的退款凭据。
     const [bill, ...refunds] = hotelBillIds(fields);
@@ -1998,7 +2001,12 @@ function reconcileHotels(current, history, input) {
       result.totals.e11_count++;
     }
     // 当前退款标识只供 04 判定异常归属，不回写旧酒店行。
-    return { id: history.plan.existing.get(bill).id, fields, historical: true, currentIds };
+    return {
+      id: history.plan.existing.get(bill).id,
+      fields,
+      historical: true,
+      currentIds,
+    };
   });
   // 历史订单仅作凭证，不并入本期酒店新增数。
   Object.assign(result.totals, {
@@ -2415,19 +2423,21 @@ function personPolicy(fields) {
   // 核心三项全部为空才按普通规则；不能根据备注或其他列自行推断待遇。
   const rule = policyOption(fields.适用规则);
   const meal = policyOption(fields.伙食补贴);
-  const lodging = policyOption(fields.住宿补贴);
-  if (rule === "" && meal === "" && lodging === "") return {};
-  // 补贴两个项目分别读取，不按姓名或规则名硬编码金额。
+  const evidence = policyOption(fields.是否需要住宿凭证);
+  if (rule === "" && meal === "" && evidence === "") return {};
+  // 伙食待遇与住宿凭证要求分别读取，不按姓名或规则名硬编码金额。
   const values = ["正常核算", "不予补助"];
-  if (!rule || !values.includes(meal) || !values.includes(lodging))
-    return { error: "适用规则、伙食补贴、住宿补贴未完整配置或存在无效选项。" };
+  if (!rule || !values.includes(meal) || !["需要", "无需"].includes(evidence))
+    return {
+      error: "适用规则、伙食补贴、是否需要住宿凭证未完整配置或存在无效选项。",
+    };
   // 特殊城市仅用于路线、外派，不能与全程或双 BASE 条件混用。
   const origin = policyOption(fields.特殊出发城市);
   const destination = policyOption(fields.特殊目的城市);
   if (rule === "全程特殊" || rule === "双BASE地") {
     if (origin !== "" || destination !== "")
       return { error: `${rule}与特殊出发、目的城市配置冲突。` };
-    if (rule === "全程特殊") return { rule, meal, lodging };
+    if (rule === "全程特殊") return { rule, meal, evidence };
     // 多选必须明确两个不同城市，不截断为首项。
     const bases = fields["BASE 地"];
     const cities = Array.isArray(bases)
@@ -2435,7 +2445,7 @@ function personPolicy(fields) {
       : [];
     if (cities.length !== 2 || cities.includes("") || cities[0] === cities[1])
       return { error: "双BASE地需要在 BASE 地选择两个不同的城市。" };
-    return { rule, meal, lodging, cities };
+    return { rule, meal, evidence, cities };
   }
   if (rule !== "外派人员" && rule !== "指定路线")
     return { error: "人员适用规则不是受支持的选项。" };
@@ -2443,7 +2453,7 @@ function personPolicy(fields) {
   const cities = [cityKey(origin), cityKey(destination)];
   if (cities.includes("") || cities[0] === cities[1])
     return { error: `${rule}需要两个不同的特殊出发、目的城市。` };
-  return { rule, meal, lodging, cities };
+  return { rule, meal, evidence, cities };
 }
 
 /** 对每条实际分段判断是否命中；多目的地不能因其中一城命中就排除全程。 */
@@ -2476,7 +2486,7 @@ function dailyPolicy(entry) {
   if (policy.error) return policy;
   // 普通人员不需要额外的规则条件。
   if (!policy.rule)
-    return { note: "标准规则：伙食正常核算，住宿正常核算。", needsHotel: true };
+    return { note: "标准规则：伙食正常核算，需要住宿凭证。", needsHotel: true };
   // 多笔、冲突住宿不能任选一家作为待遇依据。
   const unique = entry.hotels.size === 1 && !entry.conflicts.size;
   const hotelCity = unique ? [...entry.hotels.values()][0] : null;
@@ -2504,14 +2514,14 @@ function dailyPolicy(entry) {
       : hotelCity ||
         [...new Set(parts.map((part) => part.destination))].join("、");
   const meal = hit ? policy.meal : "正常核算";
-  const lodging = hit ? policy.lodging : "正常核算";
+  const evidence = hit ? policy.evidence : "需要";
   /** 已排除的项目明确为零，正常核算项目交由后续标准核对。 */
   function decision(value) {
     return value === "不予补助" ? "不予补助（0）" : value;
   }
   return {
-    note: `${policy.rule}（${scene}）${hit ? "命中" : "未命中"}：伙食${decision(meal)}，住宿${decision(lodging)}。`,
-    needsHotel: lodging === "正常核算",
+    note: `${policy.rule}（${scene}）${hit ? "命中" : "未命中"}：伙食${decision(meal)}，${evidence}住宿凭证。`,
+    needsHotel: evidence === "需要",
   };
 }
 
@@ -2709,6 +2719,8 @@ async function loadTravelSegments(request, input, centers, travelRows) {
   for (const row of travelRows) {
     row.segments = travelSegments(row, records, input);
   }
+  // 05 只在本次调用内按原记录核实加班日期，不持久化事由。
+  return records;
 }
 
 /** 只使用本行连续区间中的有效段；缺失、变更或跨区间的来源不能按首尾城市兜底。 */
@@ -2820,8 +2832,16 @@ function isHistoricalOnlyHotelIssue(fields, hotelRows) {
     splitSourceBillIds(hotel["来源账单 ID"]).includes(source),
   );
   // 原单在上月、本期新入账退款产生的 E11 仍须人工复核；不能因原单月份自动关单。
-  return matched.length > 0 && matched.every((row) => row.historical &&
-    !(scalar(fields.异常类型) === "E11" ? row.currentIds?.length : row.currentIds?.includes(source)));
+  return (
+    matched.length > 0 &&
+    matched.every(
+      (row) =>
+        row.historical &&
+        !(scalar(fields.异常类型) === "E11"
+          ? row.currentIds?.length
+          : row.currentIds?.includes(source)),
+    )
+  );
 }
 
 /** 对历史异常的旧复制行保留审计记录，但不再要求当前财务处理。 */
@@ -2929,14 +2949,14 @@ function missingApproval(hotel, approvalStart) {
   const evidence = hotel.approval
     ? "酒店审批单号未在本任务的有效行程中找到，未改配其他审批。"
     : "酒店账单未提供审批单号，该夜也没有同人同主体的有效审批覆盖。";
-  // 即使两项待遇明确为零，也须保留实际切换时点的分类，不能抹去缺证事实。
+  // 即使明确免补证，也须保留实际切换时点的分类，不能抹去缺证事实。
   const timing = !hotel.bookedAt
     ? "预订时间缺失或无效，无法判断是否属于启用前订单。"
     : hotel.bookedAt < approvalStart
       ? "属强制审批启用前订单。"
       : "属强制审批启用后订单。";
   if (exemptWithoutTravel(hotel))
-    return `${evidence}${timing}${hotel.person.policy.rule}：伙食、住宿均不予补助，无需补证。`;
+    return `${evidence}${timing}${hotel.person.policy.rule}：伙食不予补助，无需补证。`;
   if (!hotel.bookedAt) return `${evidence}${timing}请核实原预订时间。`;
   if (hotel.bookedAt < approvalStart)
     return `${evidence}${timing}无须补造审批；如需核算，请财务核实实际出差及起止日期。`;
@@ -3014,11 +3034,11 @@ function matchNight(hotel, night, travels, approvalStart) {
   };
 }
 
-/** 缺少审批时只有全程或明确两地双项均为零才无需补证；单看酒店不得推断路线方向。 */
+/** 缺少审批时只有全程或明确两地伙食不予补助且免凭证才无需补证；单看酒店不得推断路线方向。 */
 function exemptWithoutTravel(hotel) {
-  // 两项均明确排除才可免除该笔补助的补证，不能据此确认出差事实。
+  // 伙食免补且无需住宿凭证才可免除该笔补助的补证，不能据此确认出差事实。
   const policy = hotel.person.policy;
-  if (policy.meal !== "不予补助" || policy.lodging !== "不予补助") return false;
+  if (policy.meal !== "不予补助" || policy.evidence !== "无需") return false;
   return (
     policy.rule === "全程特殊" ||
     (["双BASE地", "外派人员"].includes(policy.rule) &&
@@ -3045,7 +3065,7 @@ function buildMatchModel(
   const validHotels = [];
   // 上游异常与本阶段异常分来源保存。
   const issues = new Map();
-  // 仅给新建的双项零待遇缺证记录设置初始状态，不覆盖旧行人工状态。
+  // 仅给新建的免凭证且无伙食补贴的缺证记录设置初始状态，不覆盖旧行人工状态。
   const exemptIssues = new Set();
   // 逐人逐夜索引；同一合并审批命中两段也只能作为一条候选。
   const dailyMap = new Map();
@@ -3241,7 +3261,7 @@ function buildMatchModel(
       // 无审批时只登记异常，不虚构日明细。
       const entry = dailyMap.get(JSON.stringify([hotel.person.id, night]));
       if (!match.travel) {
-        // 只豁免明确不享受两项补助的缺证待办，不豁免编号或城市冲突。
+        // 只豁免伙食免补且免住宿凭证的缺证待办，不豁免编号或城市冲突。
         const exempt = match.code === "E04" && exemptWithoutTravel(hotel);
         const issue = pushIssue(
           issues,
@@ -3357,7 +3377,7 @@ function buildMatchModel(
     } else if (overnight && !policy.needsHotel) {
       // 缺凭证仍是事实，不把明确不予补助等同于当日往返。
       status = "住宿缺失";
-      note = "该夜未匹配酒店，住宿不予补助，无需补证。";
+      note = "该夜未匹配酒店，按人员规则无需补证。";
     } else if (overnight) {
       status = "住宿缺失";
       note = `${date}：${MATCH_ISSUES.E09}`;
@@ -3383,7 +3403,8 @@ function buildMatchModel(
       核算说明: [
         note,
         ...entry.matchMethods,
-        policy.note || `${policy.error}伙食、住宿待核实，金额留空。`,
+        policy.note ||
+          `${policy.error}伙食待遇及住宿凭证要求待核实，金额留空。`,
       ].join(" "),
       住宿状态: status,
     });
@@ -3507,9 +3528,13 @@ function planRecords(
   for (const [key, row] of existing) {
     if (expected.has(key)) continue;
     // 05 的标准异常也使用现有「行程关联」来源，按日明细标识归 05 复核。
-    const dailyIssue = scalar(row.fields.异常类型) === "E12" &&
+    const dailyIssue =
+      scalar(row.fields.异常类型) === "E12" &&
       /^05:rec[\w-]{1,80}$/.test(row.fields.来源业务编号);
-    if (options.isIssue && (issueOrigin(row.fields) !== "行程关联" || dailyIssue))
+    if (
+      options.isIssue &&
+      (issueOrigin(row.fields) !== "行程关联" || dailyIssue)
+    )
       expected.set(key, row.fields);
     else
       throw new InitializationError(
@@ -3520,6 +3545,22 @@ function planRecords(
   const updates = [];
   for (const [key, fields] of expected) {
     const current = existing.get(key);
+    // 旧版免凭证 E04 只因术语调整而改写说明时，原样保留历史记录。其他字段仍逐项检查。
+    if (
+      options.isIssue &&
+      current &&
+      options.exemptIssues.has(key) &&
+      scalar(fields.异常类型) === "E04" &&
+      scalar(current.fields.处理状态) === "无需处理" &&
+      fields.异常说明?.endsWith("伙食不予补助，无需补证。") &&
+      current.fields.异常说明 ===
+        fields.异常说明.replace(
+          /伙食不予补助，无需补证。$/,
+          "伙食、住宿均不予补助，无需补证。",
+        )
+    ) {
+      fields.异常说明 = current.fields.异常说明;
+    }
     const patch = changedFields(fields, current?.fields, columns);
     if (!current) {
       if (options.isIssue) {

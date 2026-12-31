@@ -40,6 +40,7 @@ const RESOURCES = Object.freeze({
   task: ["差旅计算任务表", "表格"],
   person: ["差旅计算人员信息总表", "表格"],
   travel: ["差旅行程明细表", "表格"],
+  hotel: ["酒店行程明细表", "表格"],
   daily: ["差旅日明细表", "表格"],
   exception: ["差旅异常记录表", "表格"],
   cost_center: ["差旅计算报销人对照表", "表格"],
@@ -139,10 +140,8 @@ const DAILY_COLUMNS = Object.freeze({
   住宿状态: "select",
   有效住宿夜数: "number",
   应补伙食天数: "number",
-  应补住宿夜数: "number",
-  适用住宿标准: "number",
+  日期类型: "select",
   建议伙食补贴: "number",
-  建议住宿补助: "number",
 });
 // 异常状态只在新建时初始化，旧行由财务维护。
 const ISSUE_COLUMNS = Object.freeze({
@@ -162,20 +161,20 @@ const MONTH_COLUMNS = Object.freeze({
   姓名: "text",
   成本中心: "text",
   计算任务: "link",
+  差旅行程明细: "link",
+  酒店行程明细: "link",
   差旅日明细: "link",
   异常记录: "link",
   报销负责人: "user",
   出差次数: "number",
   出差天数: "number",
-  住宿夜数: "number",
+  应补伙食天数: "number",
   建议伙食补贴: "number",
-  建议住宿补助: "number",
   审核状态: "select",
 });
 // 人工值只能读取和回读核对，不能进入批量请求。
 const MANUAL_COLUMNS = Object.freeze({
   核定伙食补贴: "number",
-  核定住宿补助: "number",
   财务备注: "text",
 });
 // 按字段名核对整张月表，字段 ID 随月份动态变化。
@@ -1232,15 +1231,15 @@ async function readManagers(context, centers) {
 }
 
 /** 按分汇总已明确的日建议，单独返回缺项标志，不能用小计判断是否可以确认。 */
-function sumItem(days, name, quantity) {
+function sumMeals(days) {
   // 未定金额保留空值，明确为零的日建议仍参与合计。
-  const values = days.map(({ fields }) => cents(fields[name]));
-  // 只有异常没有人日，或应补部分全部待核时，不用返程日等无需计补的零元填平。
+  const values = days.map(({ fields }) => cents(fields.建议伙食补贴));
+  // 只有异常没有人日，或应补部分全部待核时，不用周末等无需计补的零元填平。
   const incomplete = !values.length || values.includes(null);
   if (
     incomplete &&
     !days.some(
-      ({ fields }, index) => fields[quantity] === 1 && values[index] != null,
+      ({ fields }, index) => fields.应补伙食天数 === 1 && values[index] != null,
     )
   )
     return { amount: null, incomplete };
@@ -1286,28 +1285,28 @@ function summarize(input, basis, managers) {
         .some((line) => line.startsWith(NOTE_PREFIX))
     )
       throw new InitializationError("日明细缺少 05 核算依据");
-    for (const name of ["应补伙食天数", "应补住宿夜数", "有效住宿夜数"]) {
+    for (const name of ["应补伙食天数", "有效住宿夜数"]) {
       if (fields[name] != null && ![0, 1].includes(fields[name]))
         throw new InitializationError("人日天数或夜数不在允许范围");
     }
-    // 零待遇必须显式写零；正常计补时核对乘数、标准和建议金额。
-    const nights = fields.应补住宿夜数;
-    // 应补夜数为一时才使用当日标准，待核标准保持空值。
-    const lodging =
-      nights === 0 ? 0 : nights === 1 ? cents(fields.适用住宿标准) : null;
+    // 旧版自然日核算没有日期类型，不能直接移入新版月表。
     if (
-      (fields.建议伙食补贴 == null || fields.建议住宿补助 == null) &&
-      !unresolvedDays.has(`${day.person.id}:${day.date}`)
+      !["工作日", "周末", "节假日", "调休工作日"].includes(
+        scalar(fields.日期类型),
+      )
     )
+      throw new InitializationError("日明细缺少日期类型，请重新执行 05");
+    // 未知金额必须有当日异常；明确不计补必须为数字零。
+    const amount = cents(fields.建议伙食补贴);
+    if (amount == null && !unresolvedDays.has(`${day.person.id}:${day.date}`))
       throw new InitializationError(
         "日明细存在无核算异常依据的空金额，请复核 05",
       );
     if (
-      lodging !== cents(fields.建议住宿补助) ||
-      (fields.应补伙食天数 === 0 && fields.建议伙食补贴 !== 0) ||
-      (fields.应补伙食天数 == null && fields.建议伙食补贴 != null)
+      (fields.应补伙食天数 === 0 && amount !== 0) ||
+      (fields.应补伙食天数 == null && amount != null)
     )
-      throw new InitializationError("人日建议金额与应补数量或标准不一致");
+      throw new InitializationError("人日建议金额与应补伙食天数不一致");
     groupFor(day.person).days.push(day);
   }
   for (const issue of basis.issues) {
@@ -1336,18 +1335,24 @@ function summarize(input, basis, managers) {
     );
     // 出差天数按审批日去重；晚到住宿不扩大当期出差天数。
     const count = days.filter((day) => !day.late).length;
-    // 月表住宿夜数与计补数量对应，酒店事实保留在日明细。
-    const nights = days.every((day) => day.fields.应补住宿夜数 != null)
-      ? days.reduce((total, day) => total + day.fields.应补住宿夜数, 0)
-      : null;
-    // 两项独立合计，真实零元仍为数字零。
-    const meals = sumItem(days, "建议伙食补贴", "应补伙食天数");
-    // E09 和 E11 只参与审核状态判断，不扣建议金额。
-    const lodging = sumItem(days, "建议住宿补助", "应补住宿夜数");
+    // 只有审批确认的人日计出差次数；单独归属的异常链接仅供查阅。
+    const sources = [...days, ...issues];
+    /** 单向关联只收集当事人的已有来源，按记录 ID 去重，不按姓名推断。 */
+    function sourceLinks(name) {
+      // 顺序固定，避免重算只因 API 排序变化而产生差异。
+      const ids = new Set(
+        sources.flatMap(({ fields }) => linkIds(fields[name])),
+      );
+      return [...ids].sort().map((id) => ({ id }));
+    }
+    // 月建议取已明确的伙食小计，未核人日不填零。
+    const meals = sumMeals(days);
+    // 全部应补数量未知时留空；全部明确免补时显示零。
+    const known = days.filter(({ fields }) => fields.应补伙食天数 != null);
+    const paid = known.filter(({ fields }) => fields.应补伙食天数 === 1).length;
     // 未解决异常禁止进入财务确认，不能阻断其他人员的试算。
     const pending =
       meals.incomplete ||
-      lodging.incomplete ||
       issues.some(
         ({ fields }) =>
           !["已处理", "无需处理"].includes(scalar(fields.处理状态)),
@@ -1361,9 +1366,11 @@ function summarize(input, basis, managers) {
       报销负责人: [{ id: manager }],
       出差次数: trips.size,
       出差天数: count,
-      住宿夜数: nights,
+      应补伙食天数:
+        paid || (days.length && known.length === days.length ? 0 : null),
+      差旅行程明细: sourceLinks("关联差旅行程"),
+      酒店行程明细: sourceLinks("关联酒店行程"),
       建议伙食补贴: meals.amount,
-      建议住宿补助: lodging.amount,
       审核状态: pending ? "待核实" : "待确认",
     });
   }
@@ -1429,6 +1436,8 @@ async function inspectMonthly(context, directory, table) {
   // 关联必须指向本批查找的真实过程表，不复制硬编码字段 ID。
   const links = {
     计算任务: "task",
+    差旅行程明细: "travel",
+    酒店行程明细: "hotel",
     差旅日明细: "daily",
     异常记录: "exception",
   };
@@ -1460,9 +1469,11 @@ async function inspectMonthly(context, directory, table) {
       "[计算任务].[任务状态]",
       "[异常记录].[处理状态]",
       "[核定伙食补贴]",
-      "[核定住宿补助]",
+      "[建议伙食补贴]",
+      "[差旅日明细]",
       "[财务备注]",
-    ].every((field) => formula.includes(field))
+    ].every((field) => formula.includes(field)) ||
+    /住宿补助/.test(formula)
   )
     throw new InitializationError("请核实月表最终补助合计审核条件");
   return resource;
@@ -1529,7 +1540,7 @@ async function resolveMonthly(context, directory, create = false) {
 
 /** 月表为同月单任务专表，读全表检查孤行、跨任务行和字段显示顺序。 */
 async function readMonth(context, resource) {
-  // 只读一行的字段标题，确认公式及系统列位置，不能依赖字段列表的顺序。
+  // 从当前视图取表头，字段元数据的返回顺序不代表视图列序。
   const header = await context.request(
     "GET",
     `${resource.path}/records${queryString({
@@ -1539,17 +1550,22 @@ async function readMonth(context, resource) {
     })}`,
     "核对月表可见列",
   );
-  // 任务关联后两列用于多级分组，系统列放在末尾。
-  const names = header?.fields || [];
-  // 校验业务列齐全，不写入被隐藏或遗漏关键审核列的结果表。
+  // 系统列必须可见，但后续新增业务字段可能排在创建时间之后。
+  const names = header?.fields;
+  if (!Array.isArray(names))
+    throw new InitializationError("未取得月表可见字段清单");
+  // 只报告脚本要求的字段，不输出接口原文。
+  const missing = Object.keys(MONTH_SCHEMA).filter(
+    (name) => !names.includes(name),
+  );
+  if (missing.length)
+    throw new InitializationError(`月表缺少可见列：${missing.join("、")}`);
+  // 仅约束多级分组所需的三列相邻且有序。
   const position = names.indexOf("计算任务");
-  if (
-    Object.keys(MONTH_SCHEMA).some((name) => !names.includes(name)) ||
-    names[position + 1] !== "核算批次" ||
-    names[position + 2] !== "任务类型" ||
-    names.slice(-2).join() !== "创建人,创建时间"
-  )
-    throw new InitializationError("月表可见列或分组列顺序不符");
+  if (names[position + 1] !== "核算批次" || names[position + 2] !== "任务类型")
+    throw new InitializationError(
+      "月表分组列须依次相邻：计算任务、核算批次、任务类型",
+    );
   // 先只查关联列，避免将另一任务的人员和财务值读作本轮结果。
   const owners = await readColumns(context.request, resource, {
     计算任务: "link",
@@ -1728,7 +1744,7 @@ async function commitMonthly(context, directory, resource, basis, plan) {
     },
   );
   await verifyReadback(context, "月表日月合计及关联", async () => {
-    // 所有人员的两项建议、数量和关联分别与日汇总逐项核对。
+    // 所有人员的伙食建议、数量和关联分别与日汇总逐项核对。
     const actual = await guardMonthly(context, resource, plan);
     if (actual.size !== plan.expected.size) return false;
     for (const [id, fields] of plan.expected) {

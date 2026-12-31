@@ -40,7 +40,6 @@ const RESOURCES = Object.freeze({
   task: ["差旅计算任务表", "表格"],
   approval: ["阿里商旅-差旅审批", "阿里商旅-差旅审批"],
   person: ["差旅计算人员信息总表", "表格"],
-  city: ["差旅补助城市表", "表格"],
   standard: ["差旅补助标准表", "表格"],
   travel: ["差旅行程明细表", "表格"],
   daily: ["差旅日明细表", "表格"],
@@ -122,7 +121,7 @@ const PERSON_COLUMNS = Object.freeze({
   "BASE 地": "select",
   适用规则: "select",
   伙食补贴: "select",
-  住宿补贴: "select",
+  是否需要住宿凭证: "select",
   特殊出发城市: "select",
   特殊目的城市: "select",
 });
@@ -164,10 +163,8 @@ const DAILY_COLUMNS = Object.freeze({
   住宿状态: "select",
   有效住宿夜数: "number",
   应补伙食天数: "number",
-  应补住宿夜数: "number",
-  适用住宿标准: "number",
+  日期类型: "select",
   建议伙食补贴: "number",
-  建议住宿补助: "number",
 });
 // 异常状态只在新建时初始化，旧行由财务维护。
 const ISSUE_COLUMNS = Object.freeze({
@@ -182,15 +179,12 @@ const ISSUE_COLUMNS = Object.freeze({
   异常说明: "text",
   处理状态: "select",
 });
-// 城市参考表字段用于确定目的城市的地区类型和旺季月份。
-const CITY_COLUMNS = Object.freeze({
-  城市: "select",
-  城市类型: "select",
-  旺季月份: "select",
-  旺季上浮比例: "number",
-});
-
-// 补助标准表字段用于读取住宿费和伙食补贴标准。
+// 公开日历只接收四位年份，不允许从参数传入请求地址。
+const CALENDAR_BASE =
+  "https://raw.githubusercontent.com/NateScarlet/holiday-cn/master/";
+// 与 Aily 直连测试相同的单次超时上限。
+const CALENDAR_TIMEOUT_MS = 10000;
+// 伙食按人日定额核算，不读取酒店费及城市上浮参数。
 const STANDARD_COLUMNS = Object.freeze({
   适用人员: "select",
   计算单位: "select",
@@ -198,26 +192,9 @@ const STANDARD_COLUMNS = Object.freeze({
   计算方式: "select",
   标准金额: "number",
   地区类型: "select",
-  启用旺季上浮: "checkbox",
 });
 
-// 中文月份到数字月份的转换表。
-const MONTH_NAMES = Object.freeze({
-  一月: 1,
-  二月: 2,
-  三月: 3,
-  四月: 4,
-  五月: 5,
-  六月: 6,
-  七月: 7,
-  八月: 8,
-  九月: 9,
-  十月: 10,
-  十一月: 11,
-  十二月: 12,
-});
-
-// 写入分批执行，读索引延迟仅重查，不重放写请求。
+// 单批最大写入条数。
 const WRITE_BATCH_SIZE = 200;
 // 独立工作流以稳定前缀区分 04 的事实说明和 05 的当次试算。
 const NOTE_PREFIX = "05 每日核算：";
@@ -1276,19 +1253,21 @@ function personPolicy(fields) {
   // 核心三项全部为空才按普通规则；不能根据备注或其他列自行推断待遇。
   const rule = policyOption(fields.适用规则);
   const meal = policyOption(fields.伙食补贴);
-  const lodging = policyOption(fields.住宿补贴);
-  if (rule === "" && meal === "" && lodging === "") return {};
-  // 补贴两个项目分别读取，不按姓名或规则名硬编码金额。
+  const evidence = policyOption(fields.是否需要住宿凭证);
+  if (rule === "" && meal === "" && evidence === "") return {};
+  // 伙食待遇与住宿凭证要求分别读取，不按姓名或规则名硬编码金额。
   const values = ["正常核算", "不予补助"];
-  if (!rule || !values.includes(meal) || !values.includes(lodging))
-    return { error: "适用规则、伙食补贴、住宿补贴未完整配置或存在无效选项。" };
+  if (!rule || !values.includes(meal) || !["需要", "无需"].includes(evidence))
+    return {
+      error: "适用规则、伙食补贴、是否需要住宿凭证未完整配置或存在无效选项。",
+    };
   // 特殊城市仅用于路线、外派，不能与全程或双 BASE 条件混用。
   const origin = policyOption(fields.特殊出发城市);
   const destination = policyOption(fields.特殊目的城市);
   if (rule === "全程特殊" || rule === "双BASE地") {
     if (origin !== "" || destination !== "")
       return { error: `${rule}与特殊出发、目的城市配置冲突。` };
-    if (rule === "全程特殊") return { rule, meal, lodging };
+    if (rule === "全程特殊") return { rule, meal, evidence };
     // 多选必须明确两个不同城市，不截断为首项。
     const bases = fields["BASE 地"];
     const cities = Array.isArray(bases)
@@ -1296,7 +1275,7 @@ function personPolicy(fields) {
       : [];
     if (cities.length !== 2 || cities.includes("") || cities[0] === cities[1])
       return { error: "双BASE地需要在 BASE 地选择两个不同的城市。" };
-    return { rule, meal, lodging, cities };
+    return { rule, meal, evidence, cities };
   }
   if (rule !== "外派人员" && rule !== "指定路线")
     return { error: "人员适用规则不是受支持的选项。" };
@@ -1304,7 +1283,7 @@ function personPolicy(fields) {
   const cities = [cityKey(origin), cityKey(destination)];
   if (cities.includes("") || cities[0] === cities[1])
     return { error: `${rule}需要两个不同的特殊出发、目的城市。` };
-  return { rule, meal, lodging, cities };
+  return { rule, meal, evidence, cities };
 }
 
 /** 对每条实际分段判断是否命中；多目的地不能因其中一城命中就排除全程。 */
@@ -1492,6 +1471,8 @@ async function loadTravelSegments(request, input, centers, travelRows) {
   for (const row of travelRows) {
     row.segments = travelSegments(row, records, input);
   }
+  // 05 只在本次调用内按原记录核实加班日期，不持久化事由。
+  return records;
 }
 
 /** 只使用本行连续区间中的有效段；缺失、变更或跨区间的来源不能按首尾城市兜底。 */
@@ -1586,110 +1567,327 @@ function travelSegments({ fields, sources }, records, input) {
 
 // ========== 逐日核算 ==========
 
-/** 规则表中的金额和地区必须唯一；不从金额大小或名称猜测费别。 */
-async function readPolicies({ request, input }) {
-  // 仅读取固定的城市、标准视图。
-  const [cityRows, rates] = await Promise.all([
-    readColumns(request, input.resources.city, CITY_COLUMNS),
-    readColumns(request, input.resources.standard, STANDARD_COLUMNS),
-  ]);
-  // 城市表维护地区分类及旺季；未列出的明确目的城市按一般地区计补。
-  const cities = new Map();
-  for (const { fields } of cityRows) {
-    // 统一行政后缀，但不允许部分名称命中。
-    const key = cityKey(policyOption(fields.城市));
-    // 一城只认一类、一套旺季配置。
-    const type = policyOption(fields.城市类型);
-    // 中文月份按多选逐个解析，不丢弃非法月份。
-    const months = (fields.旺季月份 || []).map(
-      (item) => MONTH_NAMES[scalar(item)],
-    );
-    // 比例取飞书原始小数值；空月份不启用上浮。
-    const ratio = fields.旺季上浮比例;
-    if (
-      !key ||
-      cities.has(key) ||
-      !["特殊", "一般"].includes(type) ||
-      months.some((month) => !Number.isInteger(month)) ||
-      new Set(months).size !== months.length ||
-      (months.length
-        ? !Number.isFinite(ratio) || ratio <= 0
-        : ratio != null && ratio !== 0)
-    )
-      throw new InitializationError("城市、地区类型或旺季配置重复或无效");
-    cities.set(key, { region: `${type}地区`, months, ratio });
-  }
-  // 标准以费用和地区严格匹配，忽略不参与计算的实报实销费用。
-  const standards = new Map();
-  for (const { fields } of rates) {
-    // 不跨费用类型套用旺季开关。
-    const fee = policyOption(fields.费用类型);
-    if (!["伙食补贴", "住宿费"].includes(fee)) continue;
-    // 伙食只按全部地区的定额；住宿按一般或特殊地区。
-    const food = fee === "伙食补贴";
-    // 地区是标准表内的业务键，不依赖展示名称。
-    const region = policyOption(fields.地区类型);
-    if (
-      policyOption(fields.适用人员) !== "全体员工" ||
-      policyOption(fields.计算单位) !== "元/人/天" ||
-      policyOption(fields.计算方式) !== (food ? "定额补贴" : "住宿标准") ||
-      !(food
-        ? region === "全部地区"
-        : ["一般地区", "特殊地区"].includes(region)) ||
-      standards.has(region)
-    )
+/** 公开 GET 不走带飞书授权的客户端，也不把普通 HTTP 错误当成飞书业务码。 */
+async function downloadCalendar(year, logger) {
+  if (!/^20\d{2}$/.test(year)) throw new InitializationError("日历年份无效");
+  // 地址和请求选项独立构造，不转发审批、人员、任务或飞书授权。
+  const url = CALENDAR_BASE + year + ".json";
+  for (let attempt = 0; ; attempt++) {
+    // 只对网络暂时故障、限流和服务暂不可用退避；文件内容错误不重试。
+    let reason;
+    try {
+      const response = await axios.request({
+        method: "GET",
+        url,
+        timeout: CALENDAR_TIMEOUT_MS,
+        maxRedirects: 0,
+        responseType: "json",
+        maxContentLength: 128 * 1024,
+        validateStatus: () => true,
+      });
+      if (response.status === 200) return response.data;
+      reason = `HTTP ${response.status}`;
+      if (
+        response.status !== 429 &&
+        !(response.status >= 500 && response.status < 600)
+      )
+        throw new InitializationError(`${year} 年日历下载失败：${reason}`);
+    } catch (error) {
+      if (error instanceof InitializationError) throw error;
+      if (
+        !RETRYABLE_NETWORK_CODES.has(error?.code) &&
+        error?.code !== "EAI_AGAIN"
+      )
+        throw new InitializationError(
+          `${year} 年日历下载失败，请检查外网访问或响应格式`,
+        );
+      reason = error.code;
+    }
+    if (attempt >= RETRY_POLICY.maxRetries)
       throw new InitializationError(
-        "补助标准重复或适用范围、单位、计算方式不符",
+        `${year} 年日历下载失败：${reason}，已重试 ${attempt} 次`,
       );
-    standards.set(region, {
-      units: cents(fields.标准金额),
-      season: fields.启用旺季上浮 === true,
-    });
+    // 全部暂时性故障共用同一次数限制。
+    const delay =
+      RETRY_POLICY.baseDelayMs * 2 ** attempt +
+      Math.floor(Math.random() * RETRY_POLICY.jitterMs);
+    logger.error(
+      `${year} 年日历：${reason}，${delay}ms 后重试（${attempt + 1}/${RETRY_POLICY.maxRetries}）`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
-  return { cities, standards };
 }
 
-/** 逐条解析审批原段的目的地路径；同一晚不能用酒店反选多个审批目的地之一。 */
-function lodgingRate(parts, date, policies) {
-  // 同一目的地可在原单、补充单或行政路径中重复出现。
-  const targets = new Set();
-  for (const part of parts) {
-    for (const path of part.destination.split(/[、,，;；]/)) {
-      // 先按城市去重，再匹配地区，不能把多个未列入城市表的目的地合成一个。
-      const names = cityParts(path);
-      // 保留已配置城市的完整路径匹配，未命中时优先取市级名称。
-      const found = names.map(cityKey).filter((key) => policies.cities.has(key));
-      if (!found.length) {
-        // 只有国家、省份或空路径时，不能视为一个明确的目的城市。
-        const place = names.find((name) => name.endsWith("市")) || names[names.length - 1];
-        if (!place || /(?:省|自治区)$/.test(place) || !cityKey(place))
-          return { error: "审批目的城市不明确，无法确定住宿标准" };
-        targets.add(cityKey(place));
-      }
-      for (const city of found) targets.add(city);
+/** 拒绝错年、占位文件、重复日期和明显残缺的年度日历，不固定每年的放假天数。 */
+function parseCalendar(year, doc) {
+  if (
+    doc?.$id !== CALENDAR_BASE + year + ".json" ||
+    String(doc.year) !== year ||
+    !Array.isArray(doc.days) ||
+    !doc.days.length ||
+    !Array.isArray(doc.papers) ||
+    !doc.papers.length ||
+    doc.papers.some(
+      (link) =>
+        typeof link !== "string" ||
+        !/^https?:\/\/www\.gov\.cn\/[\w/.-]+$/.test(link),
+    )
+  )
+    throw new InitializationError(`${year} 年日历来源、年份或通知依据无效`);
+  // 名称仅用于检查缺失整组假期，不用来推断具体放假或调休日期。
+  const holidays = ["元旦", "春节", "清明", "劳动", "端午", "中秋", "国庆"];
+  // 特殊日期由来源的布尔值决定；false 明确代表调休上班。
+  const days = new Map();
+  for (const item of doc.days) {
+    if (
+      typeof item?.date !== "string" ||
+      !item.date.startsWith(year + "-") ||
+      dateOnly(item.date, "节假日") !== item.date ||
+      days.has(item.date) ||
+      typeof item.name !== "string" ||
+      !item.name.trim() ||
+      typeof item.isOffDay !== "boolean"
+    )
+      throw new InitializationError(`${year} 年日历含重复或无效日期记录`);
+    days.set(item.date, item.isOffDay ? "节假日" : "调休工作日");
+  }
+  if (
+    !holidays.every((name) =>
+      doc.days.some((item) => item.isOffDay && item.name.includes(name)),
+    )
+  )
+    throw new InitializationError(`${year} 年日历缺少主要假期，请核对来源`);
+  return days;
+}
+
+/** 当前调用内按年度复用已验证的公开日历，不跨运行共享。 */
+function createCalendar(logger) {
+  // 年度与日期索引均只保留在本轮核算内。
+  const years = new Map();
+  // 返回本次实际使用的休班清单，供管理员核对重算差异。
+  const versions = [];
+  /** 核算期先加载；跨年原审批需要核实其他年份时才补查。 */
+  async function loadDates(dates) {
+    for (const year of new Set(dates.map((date) => date.slice(0, 4)))) {
+      if (years.has(year)) continue;
+      // 下载和校验均须先于本期任何日明细写入。
+      const started = Date.now();
+      const days = parseCalendar(year, await downloadCalendar(year, logger));
+      years.set(year, days);
+      // 只记录公开日期，不包含任何内部业务数据。
+      const codes = [...days].map(
+        ([date, type]) =>
+          date.slice(5).replace("-", "") + (type === "节假日" ? "休" : "班"),
+      );
+      versions.push(year + ":" + codes.sort().join("|"));
+      logger.info(
+        `${year} 年日历：特殊日期=${days.size}，耗时=${Date.now() - started}ms`,
+      );
     }
   }
-  if (targets.size !== 1)
-    return { error: "同一审批夜有多个目的城市，无法唯一确定住宿标准" };
-  // 取住宿夜开始日所在月份，不按报账月份定旺季。
-  const [city] = targets;
-  // 未列出的目的城市取一般地区标准，不沿用其他城市的旺季配置。
-  const rule = policies.cities.get(city);
-  // 金额始终取标准表，不在脚本中写死。
-  const region = rule?.region ?? "一般地区";
-  // 标准缺失不得用零代替。
-  const rate = policies.standards.get(region);
-  if (rate?.units == null)
-    return { error: `${city}缺少${region}住宿标准` };
-  if (!rule)
-    return { amount: rate.units / 100, label: `${city}（城市表未列，按一般地区）` };
-  // 按夜折算到分，避免浮点累加误差。
-  const peak = rate.season && rule.months.includes(Number(date.slice(5, 7)));
-  // 旺季只上浮一次。
-  const units = peak ? Math.round(rate.units * (1 + rule.ratio)) : rate.units;
-  if (!Number.isSafeInteger(units))
-    throw new InitializationError("旺季住宿金额超出有效范围");
-  return { amount: units / 100, label: `${city}${peak ? "旺季" : ""}` };
+  /** 只有年度文件已验证且该日期未列入时，才按自然星期分类。 */
+  function dayType(date) {
+    const days = years.get(date.slice(0, 4));
+    if (!days) throw new InitializationError("核算所需年度日历缺失");
+    const weekday = new Date(date + "T00:00:00Z").getUTCDay();
+    return days.get(date) || ([0, 6].includes(weekday) ? "周末" : "工作日");
+  }
+  return { loadDates, dayType, versions };
+}
+
+/** 只从同一查找节点的两列读取关键词，按字面量匹配，不执行配置中的正则。 */
+function readKeywords(args) {
+  // parseArgs 已校验行位、空项和重名。
+  const keys = readTextList(args, "config_keys");
+  const values = readTextList(args, "config_values");
+  /** 使用竖线分隔，不能与配置行分隔符混用。 */
+  function words(key) {
+    // 归一全半角、英文大小写和空格。
+    const text = values[keys.indexOf(key)];
+    if (!text) throw new InitializationError("基础配置缺少：" + key);
+    const list = text
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/\s/g, "")
+      .split("|");
+    if (list.includes(""))
+      throw new InitializationError("节假日差补关键词存在空项");
+    return list;
+  }
+  // 否定短语须先于包含在其中的肯定词处理。
+  const include = words("节假日差补 include_keywords");
+  const exclude = words("节假日差补 exclude_keywords");
+  if (include.some((word) => exclude.includes(word)))
+    throw new InitializationError("节假日差补关键词冲突");
+  return { include, exclude };
+}
+
+/** 只读取伙食定额，不让住宿标准、旺季或多城市影响伙食。 */
+async function readPolicies({ request, input, logger }) {
+  // 仅按任务核算年份访问公开日历，与飞书定额读取并行。
+  const calendar = createCalendar(logger);
+  const [rates] = await Promise.all([
+    readColumns(request, input.resources.standard, STANDARD_COLUMNS),
+    calendar.loadDates([input.periodFrom, input.periodThrough]),
+  ]);
+  // 缺少标准时保留应补数量，在实际需要计补的人日登记异常。
+  const meals = rates.filter(
+    ({ fields }) => policyOption(fields.费用类型) === "伙食补贴",
+  );
+  const rate = meals[0]?.fields;
+  if (
+    meals.length > 1 ||
+    (rate &&
+      (policyOption(rate.适用人员) !== "全体员工" ||
+        policyOption(rate.计算单位) !== "元/人/天" ||
+        policyOption(rate.地区类型) !== "全部地区" ||
+        policyOption(rate.计算方式) !== "定额补贴"))
+  )
+    throw new InitializationError("伙食标准重复或适用范围、单位、计算方式不符");
+  return { ...calendar, mealRate: cents(rate?.标准金额), ...input.keywords };
+}
+
+/** 解析明确的月日、同月日期范围及跨月范围；不推断其他自由格式。 */
+function overtimeDates(text, dates) {
+  // 允许 12月5日加班、12月5日至6日加班、2026-12-05加班。
+  const pattern =
+    /(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})[日号]?(?:[至到~—-](?:(\d{1,2})[月./-])?(\d{1,2})[日号]?)?/g;
+  const spans = [...text.matchAll(pattern)];
+  // 仅有星期、相对日期或无法解析的日号时，不按唯一休息日猜测。
+  const remainder = text.replace(pattern, "");
+  if (
+    /\d+[年月日号]|\d{3,}|[上下本这]周|周[一二三四五六日天]|星期|明天|昨天|后天|今天/.test(
+      remainder,
+    )
+  )
+    return null;
+  if (!spans.length) return undefined;
+  // 日期必须与加班指示相邻，不能拿会议日期或出发日期充当加班日期。
+  if (spans.length !== 1 || text.split("@").length !== 2) return null;
+  const [span] = spans;
+  const [, year, month, day, endMonth, endDay] = span;
+  const before = text.slice(0, span.index);
+  const after = text.slice(span.index + span[0].length);
+  if (
+    !/^(?:上午|下午|晚上|周末|全天|安排|需|需要|进行|现场|项目|出差|计划)*@/.test(
+      after,
+    ) &&
+    !/@(?:日期|时间|安排|为|:|于)*$/.test(before)
+  )
+    return null;
+  // 以原审批完整日期集为准，不把本期以外的休息日误当不存在。
+  const candidates = (mm, dd) =>
+    dates.filter(
+      (date) =>
+        Number(date.slice(5, 7)) === Number(mm) &&
+        Number(date.slice(8)) === Number(dd),
+    );
+  const starts = candidates(month, day).filter(
+    (date) => !year || date.startsWith(year + "-"),
+  );
+  const ends = endDay ? candidates(endMonth || month, endDay) : starts;
+  if (starts.length !== 1 || ends.length !== 1 || starts[0] > ends[0])
+    return null;
+  return new Set(dates.filter((date) => date >= starts[0] && date <= ends[0]));
+}
+
+/** 按原审批判定休息日，仅在内存中读取事由，不记录原文。 */
+async function overtimeRule(source, input, policies) {
+  // 明确的否定、疑问及条件句优先处理，避免简单命中“加班”就计补。
+  const text = String(source.出差事由 || "")
+    .normalize("NFKC")
+    .replace(/\s/g, "")
+    .toLowerCase();
+  if (!policies.include.some((word) => text.includes(word)))
+    return { kind: "无加班说明" };
+  if (
+    /是否|可能|待定|视情况|如需|如果|预计|待确认|[?]|不确定|酌情|或需/.test(
+      text,
+    )
+  )
+    return { error: "加班事由为疑问或有条件的安排" };
+  // 先剔除完整否定词，混合肯定和否定时交财务核实。
+  let rest = text;
+  for (const word of policies.exclude) rest = rest.split(word).join("");
+  if (!policies.include.some((word) => rest.includes(word)))
+    return { kind: "事由明确不加班", negative: true };
+  if (
+    (rest !== text && !/原计划.*现取消加班/.test(text)) ||
+    /取消|不需|不用|没有|不再|未安排|不安排|无需|无须|并非|非加班|加班费|加班调休|补休|不予|不能|不涉及|不含|无加班|未进行|不要求/.test(
+      rest,
+    )
+  )
+    return { error: "加班事由存在冲突或非出勤表述" };
+  if (/原计划.*现取消加班/.test(text))
+    return { kind: "事由已取消加班", negative: true };
+  // 计算整张原单各段日期的并集，不含行程间隔，也不把关联审批的日期算进来。
+  const all = new Set();
+  for (const leg of parseItinerary(source.出差行程, input)) {
+    const through = leg.end.slice(0, 10);
+    for (
+      let date = leg.start.slice(0, 10);
+      date <= through;
+      date = shiftDate(date, 1)
+    ) {
+      all.add(date);
+      if (all.size > 366)
+        throw new InitializationError("原审批日期范围过长，请核实");
+    }
+  }
+  // 标记只用于日期识别，不保留事由。
+  let marked = text.replace(/@/g, "");
+  for (const word of policies.include) marked = marked.split(word).join("@");
+  const dates = [...all];
+  const explicit = overtimeDates(marked, dates);
+  if (explicit === null) return { error: "加班日期无法唯一对应原审批，请核实" };
+  if (explicit) return { kind: "事由明确加班日期", dates: explicit };
+  // 未指定具体日期时按原单完整范围判断是否只有一个休息日，不能只看本期。
+  await policies.loadDates(dates);
+  const off = dates.filter((date) =>
+    ["周末", "节假日"].includes(policies.dayType(date)),
+  );
+  return off.length === 1
+    ? { kind: "事由明确加班且原审批仅一个休息日", dates: new Set(off) }
+    : { error: "原审批覆盖多个休息日，未明确加班日期" };
+}
+
+/** 原审批编号与 ID 一一对应，跨多段复用判断，不把事由保存到结果。 */
+async function collectOvertime(trips, records, input, policies) {
+  // 只在当前执行期间保留日期与判断类型。
+  const rules = new Map();
+  for (const trip of trips) {
+    for (const { id, number } of trip.sources) {
+      // 不能为编号相同的两条原审批任选其一。
+      const known = rules.get(number);
+      if (known && known.id !== id)
+        throw new InitializationError("原审批编号重复，无法判断加班日期");
+      if (!known)
+        rules.set(number, {
+          id,
+          ...(await overtimeRule(records.get(id), input, policies)),
+        });
+    }
+  }
+  return rules;
+}
+
+/** 仅汇总当天由原审批实际覆盖的判断，一人一天最多计一次。 */
+function restDayMeal(parts, date, policies) {
+  // 同一天多张关联审批不因合并而互借事由。
+  const rules = parts.map((part) => policies.overtime.get(part.number));
+  if (rules.some((rule) => !rule))
+    throw new InitializationError("原审批事由归属不明");
+  const hit = rules.find((rule) => rule.dates?.has(date));
+  const error = rules.find((rule) => rule.error);
+  if (error) return { meals: null, error: error.error };
+  if (hit && rules.some((rule) => rule.negative))
+    return { meals: null, error: "当日关联审批的加班说明存在冲突" };
+  return hit
+    ? { meals: 1, reason: hit.kind }
+    : {
+        meals: 0,
+        reason: rules.find((rule) => rule.negative)?.kind || "未明确当日加班",
+      };
 }
 
 /** 原始分段与人员结构化待遇决定计补，不从 04 说明文本推断金额。 */
@@ -1733,31 +1931,37 @@ function calculateDay(day, policies) {
         )
       : [false],
   );
-  // 分项冲突不影响另一项已确定的待遇。
+  // 先核人员待遇，再看日历和事由；休息日也保留酒店核查结果。
   const errors = [];
-  /** 不予补助为零；人员配置错误或同日适用范围冲突为待核实。 */
-  function quantity(item) {
-    if (policy.error) return null;
-    if (policy[item] !== "不予补助" || !hits.has(true)) return 1;
-    if (hits.size === 1) return 0;
-    errors.push(`${item === "meal" ? "伙食" : "住宿"}待遇在当日审批分段间冲突`);
-    return null;
+  const type = policies.dayType(date);
+  // 只按实际核算日判断，不能按执行日或整张合并审批一概而论。
+  let meals = 1;
+  // 审计说明保留核算日期类型，不复制原审批事由。
+  let reason = "按工作日计补";
+  if (
+    day.late ||
+    (policy.meal === "不予补助" && hits.size === 1 && hits.has(true))
+  ) {
+    meals = 0;
+    reason = day.late ? "期前住宿不重复计补" : "人员规则不享受伙食补贴";
+  } else if (policy.error || (policy.meal === "不予补助" && hits.size > 1)) {
+    meals = null;
+    errors.push("伙食待遇在当日审批分段间冲突");
+  } else if (["周末", "节假日"].includes(type)) {
+    const result = restDayMeal(parts, date, policies);
+    meals = result.meals;
+    reason = result.reason || "加班待核";
+    if (result.error) errors.push(result.error);
   }
-  // 晚到住宿不补伙食；无审批夜时即使酒店缺证也不存在住宿补助。
-  const meals = day.late ? 0 : quantity("meal");
-  // 非计补人员的有效夜仍然留作事实，不强制要求城市标准。
-  const lodging = nights.length ? quantity("lodging") : 0;
-  // 伙食不按小时、上下午或住宿比例折算。
-  const mealRate = policies.standards.get("全部地区")?.units;
-  if (meals && mealRate == null) errors.push("缺少全体员工定额伙食标准");
-  // 依据不足时只保留已知数量和可核算的另一项金额。
-  const rate = lodging ? lodgingRate(nights, date, policies) : {};
-  if (rate.error) errors.push(rate.error);
-  // 预期建议金额，不写财务核定值。
+  if (meals && policies.mealRate == null)
+    errors.push("缺少全体员工定额伙食标准");
+  // 数字零和待核金额分别处理，定额始终来自标准表。
   const mealAmount =
-    meals === 0 ? 0 : meals && mealRate != null ? mealRate / 100 : null;
-  // E09、E11、已核实退款及提前离店均不改变审批应补夜数。
-  const lodgingAmount = lodging === 0 ? 0 : (rate.amount ?? null);
+    meals === 0
+      ? 0
+      : meals && policies.mealRate != null
+        ? policies.mealRate / 100
+        : null;
   // 只替换系统自己的计算行，不重复追加或覆盖来源说明。
   const prior = String(fields.核算说明 || "")
     .split(/\r?\n/)
@@ -1765,7 +1969,8 @@ function calculateDay(day, policies) {
   // 明示实际计补数量、适用标准及缺口；不把酒店事实写成审批结论。
   const note = [
     `伙食${meals ?? "待核"}天，${mealAmount ?? "待核"}元`,
-    `审批${nights.length ? 1 : 0}晚，住宿应补${lodging ?? "待核"}晚，${rate.label || ""}${lodgingAmount ?? "待核"}元`,
+    type,
+    reason,
     policy.error,
     ...errors,
   ]
@@ -1777,10 +1982,8 @@ function calculateDay(day, policies) {
     desired: {
       有效住宿夜数: status === "待核实" ? null : status === "有住宿" ? 1 : 0,
       应补伙食天数: meals,
-      应补住宿夜数: lodging,
-      适用住宿标准: rate.amount ?? null,
+      日期类型: type,
       建议伙食补贴: mealAmount,
-      建议住宿补助: lodgingAmount,
       核算说明: [...prior, NOTE_PREFIX + note].filter(Boolean).join("\n"),
     },
   };
@@ -1820,7 +2023,8 @@ function planDaily(context, basis, policies) {
   const stats = {
     food_days: 0,
     approved_lodging_nights: 0,
-    payable_lodging_nights: 0,
+    rest_days: 0,
+    overtime_days: 0,
     effective_lodging_nights: 0,
     pending_amount_days: 0,
   };
@@ -1844,12 +2048,6 @@ function planDaily(context, basis, policies) {
     if (policyIssue) {
       // 04 已发现人员待遇冲突，不再重复报错，也不绕开原异常生成建议。
       desired.应补伙食天数 = desired.建议伙食补贴 = day.late ? 0 : null;
-      desired.应补住宿夜数 = desired.建议住宿补助 = day.trips.some((trip) =>
-        trip.segments.some((part) => travelCoversNight(part, day.date)),
-      )
-        ? null
-        : 0;
-      desired.适用住宿标准 = null;
       desired.核算说明 =
         desired.核算说明.split(NOTE_PREFIX)[0] +
         NOTE_PREFIX +
@@ -1865,10 +2063,12 @@ function planDaily(context, basis, policies) {
         row.segments.some((part) => travelCoversNight(part, day.date)),
       ),
     );
-    stats.payable_lodging_nights += desired.应补住宿夜数 || 0;
+    if (["周末", "节假日"].includes(desired.日期类型)) {
+      stats.rest_days++;
+      if (desired.应补伙食天数 === 1) stats.overtime_days++;
+    }
     stats.effective_lodging_nights += desired.有效住宿夜数 || 0;
-    if (desired.建议伙食补贴 == null || desired.建议住宿补助 == null)
-      stats.pending_amount_days++;
+    if (desired.建议伙食补贴 == null) stats.pending_amount_days++;
     if (!errors.length || policyIssue) continue;
     // 新异常以日明细关联 ID 定位，不复用 04 的行程业务键。
     const key = `05:${day.id}`;
@@ -1884,7 +2084,7 @@ function planDaily(context, basis, policies) {
       异常来源: "行程关联",
       来源业务编号: key,
       异常日期: day.date,
-      异常说明: `${day.date}：${errors.join("；")}。请核对审批分段及补助配置。`,
+      异常说明: `${day.date}：${errors.join("；")}。请核对原审批当日加班依据或伙食规则。`,
       处理状态: old ? scalar(old.fields.处理状态) : "待处理",
     };
     if (!old) creates.push(changes(fields, null, ISSUE_COLUMNS));
@@ -1965,7 +2165,7 @@ async function commitDaily(context, plan) {
  * 05 每日核算。除方括号外均为必填且无默认值，不认领或发号。
  * @param {Object} args Aily 唯一对象入参，不接受字符串或 payload 包装。
  * @param {string} args.access_token 受保护 HTTP 节点的 tenant_access_token，不含 Bearer 前缀。
- * @param {string|string[]} args.config_keys 同一查找节点 param1，包含 Base 及本阶段各表和视图键。
+ * @param {string|string[]} args.config_keys 同一查找节点 param1，包含 Base、标准表等资源键及节假日差补 include_keywords、exclude_keywords，无需日历表。
  * @param {string|string[]} args.config_values 同批 param2，按原行位配对，两列支持英文逗号文本。
  * @param {string|string[]} args.expected_centers 固定六个成本中心全名，仅核对指定视图，可用英文逗号文本。
  * @param {string} args.expected_task_type 工作流固定日常类型，开发绑定测试。
@@ -1989,6 +2189,7 @@ module.exports = async function main(args) {
       throw new InitializationError("args 必须为对象");
     // 凭据只交给当前请求闭包。
     const { accessToken, ...input } = parseArgs(args);
+    input.keywords = readKeywords(args);
     logger = createLogger(`[${input.recordId}][${input.runId}] `);
     // 当前运行的独立接口和资源。
     const request = createRequest(accessToken, logger);
@@ -2012,7 +2213,20 @@ module.exports = async function main(args) {
       readBasis(context, centers),
       readPolicies(context),
     ]);
-    await loadTravelSegments(request, input, centers, basis.trips);
+    const records = await loadTravelSegments(
+      request,
+      input,
+      centers,
+      basis.trips,
+    );
+    // 跨年度晚到住宿可能需要额外的日期分类，但不会重复发放伙食。
+    await policies.loadDates(basis.days.map((day) => day.date));
+    policies.overtime = await collectOvertime(
+      basis.trips,
+      records,
+      input,
+      policies,
+    );
     // 先完整规划、再写入，预检不改变任务和异常状态。
     const plan = planDaily(context, basis, policies);
     await checkOwner(context);
@@ -2031,6 +2245,7 @@ module.exports = async function main(args) {
       through: input.periodThrough,
       cost_center_count: centers.length,
       daily_count: basis.days.length,
+      calendar_versions: policies.versions,
       ...plan.stats,
       write_plan: {
         daily: {

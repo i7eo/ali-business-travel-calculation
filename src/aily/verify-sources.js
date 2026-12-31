@@ -7,8 +7,10 @@ module.exports = async function main(args) {
     cost_center_table_id: "tblfkeZBwaGAxUxl",
     cost_center_view_id: "vewgSjRwCp",
   });
+  // 只读探测从已授权的 12 月首日开始。
   const FROM = "2026-12-01";
-  const THROUGH = "2026-12-15";
+  // 含月末当日；日常工作流另由各自的 period_through 绑定。
+  const THROUGH = "2026-12-31";
   const EXPECTED_CENTERS = [
     "西安初创空间科技孵化器有限公司",
     "西安中科光机投资控股有限公司",

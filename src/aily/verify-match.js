@@ -223,7 +223,7 @@ function fieldType(name) {
       "BASE 地",
       "适用规则",
       "伙食补贴",
-      "住宿补贴",
+      "是否需要住宿凭证",
       "特殊出发城市",
       "特殊目的城市",
     ].includes(name)
@@ -1283,7 +1283,7 @@ async function verify() {
   await main({ ...args, apply: true });
   assert.match(daily[0].fields.核算说明, /无号.*唯一匹配/);
   // 人员待遇来自配置，不因姓名改变。无酒店时只对仍需证据的实际缺夜报 E09。
-  const excluded = { 伙食补贴: ["不予补助"], 住宿补贴: ["不予补助"] };
+  const excluded = { 伙食补贴: ["不予补助"], 是否需要住宿凭证: ["无需"] };
   const bases = {
     ...excluded,
     适用规则: ["双BASE地"],
@@ -1308,7 +1308,7 @@ async function verify() {
       { ...excluded, 适用规则: ["全程特殊"] },
       "西安",
       "北京",
-      /全程特殊.*伙食不予补助（0）.*住宿不予补助（0）/,
+      /全程特殊.*伙食不予补助（0）.*无需住宿凭证/,
       false,
     ],
     [bases, "上海", "西安市", /双BASE地.*命中/, false],
@@ -1320,7 +1320,7 @@ async function verify() {
       route,
       "西安",
       "上海",
-      /指定路线.*西安→上海.*伙食正常核算.*住宿不予补助（0）/,
+      /指定路线.*西安→上海.*伙食正常核算.*无需住宿凭证/,
       false,
     ],
     [route, "上海", "西安", /指定路线.*未命中/, true],
@@ -1336,13 +1336,18 @@ async function verify() {
     assert.ok(!("建议住宿补助" in daily[0].fields));
     if (needsHotel) assert.match(issue("E09").异常说明, /2026-12-05/);
   }
-  // 双项均为零时保留 E04 事实，不新增补证待办，也不虚构人日。
+  // 伙食不补且免凭证时保留 E04 事实，不新增补证待办，也不虚构人日。
   resetCase(bases);
   travel.length = 0;
   await main({ ...args, apply: true });
   assert.deepEqual(issue("E04").处理状态, ["无需处理"]);
   assert.match(issue("E04").异常说明, /启用后订单.*无需补证/);
   assert.equal(daily.length, 0);
+  // 老版 E04 免证事实未变时保留原说明，不沿用审批时间或人员变化前的结论。
+  issue("E04").异常说明 = issue("E04").异常说明.replace("伙食不予补助", "伙食、住宿均不予补助");
+  task.当前执行阶段 = ["04 行程关联"];
+  await main({ ...args, apply: true });
+  assert.match(issue("E04").异常说明, /伙食、住宿均不予补助/);
   // 事实变化时不得沿用旧人工状态，也不得改写结论、附件或已经核定的值。
   task.当前执行阶段 = ["04 行程关联"];
   Object.assign(issue("E04"), {
@@ -1351,7 +1356,7 @@ async function verify() {
     补充证明: ["模拟凭据"],
   });
   const reviewed = clone(exception);
-  people[0].fields.住宿补贴 = ["正常核算"];
+  people[0].fields.是否需要住宿凭证 = ["需要"];
   await assert.rejects(main(args), /异常依据变化/);
   assert.deepEqual(exception, reviewed);
   // 缺项、多选冲突、双地不足和路线错误不得回退到标准或零，也不重复开缺夜待办。
@@ -1360,7 +1365,7 @@ async function verify() {
     { ...assigned, 特殊目的城市: null },
     { ...bases, "BASE 地": ["西安"] },
     { ...route, 特殊目的城市: ["西安"] },
-    { ...route, 住宿补贴: ["正常核算", "不予补助"] },
+    { ...route, 是否需要住宿凭证: ["需要", "无需"] },
     { ...bases, 特殊目的城市: ["上海"] },
   ]) {
     resetCase(policy);

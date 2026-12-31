@@ -10,7 +10,8 @@ module.exports = async function main(args) {
 
   try {
     const axios = require("axios");
-    axiosStatus = typeof axios.create().post === "function" ? "ok" : "api_missing";
+    axiosStatus =
+      typeof axios.create().post === "function" ? "ok" : "api_missing";
   } catch (error) {
     if (error.code === "MODULE_NOT_FOUND") axiosStatus = "missing_module";
   }
@@ -25,7 +26,10 @@ module.exports = async function main(args) {
     excelStatus = "read_failed";
     const copy = new ExcelJS.Workbook();
     await copy.xlsx.load(buffer);
-    excelStatus = copy.getWorksheet("验证").getCell("A1").value === order ? "ok" : "precision_loss";
+    excelStatus =
+      copy.getWorksheet("验证").getCell("A1").value === order
+        ? "ok"
+        : "precision_loss";
   } catch (error) {
     if (error.code === "MODULE_NOT_FOUND") excelStatus = "missing_module";
   }
@@ -37,6 +41,9 @@ module.exports = async function main(args) {
     runIdOk,
     axios: axiosStatus,
     exceljs: excelStatus,
-    node: typeof process !== "undefined" && process.version ? process.version : "unknown",
+    node:
+      typeof process !== "undefined" && process.version
+        ? process.version
+        : "unknown",
   };
 };

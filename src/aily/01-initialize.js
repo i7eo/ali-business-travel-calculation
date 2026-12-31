@@ -24,18 +24,24 @@ const ID_PATTERNS = Object.freeze({
 });
 
 // 基础数据的 Base 键名及表、视图配置键的公共后缀。
-const CONFIG_KEYS = Object.freeze({ baseToken: "多维表格 base_token", tableId: "table_id", viewId: "view_id" });
+const CONFIG_KEYS = Object.freeze({
+  baseToken: "多维表格 base_token",
+  tableId: "table_id",
+  viewId: "view_id",
+});
 // 报销人对照表只读取查找引用类型的成本中心名称。
-const COST_CENTER_FIELDS = Object.freeze([{ name: "成本中心名称", type: "lookup" }]);
+const COST_CENTER_FIELDS = Object.freeze([
+  { name: "成本中心名称", type: "lookup" },
+]);
 
 // 内部别名对应的表名和业务视图名；实际 ID 从同一查找节点的两列解析。
 const RESOURCES = Object.freeze({
   config: ["差旅计算基础数据", "表格"],
-  task: ["差旅计算任务表", "全部任务"],
-  hotel: ["酒店行程明细表", "全部记录"],
-  travel: ["差旅行程明细表", "全部记录"],
-  daily: ["差旅日明细表", "全部记录"],
-  exception: ["差旅异常记录表", "全部记录"],
+  task: ["差旅计算任务表", "表格"],
+  hotel: ["酒店行程明细表", "表格"],
+  travel: ["差旅行程明细表", "表格"],
+  daily: ["差旅日明细表", "表格"],
+  exception: ["差旅异常记录表", "表格"],
   cost_center: ["差旅计算报销人对照表", "表格"],
 });
 
@@ -56,14 +62,26 @@ const TASK_FIELDS = Object.freeze({
 // 任务表可选类型；本次允许执行哪一种由工作流固定绑定。
 const TASK_TYPES = Object.freeze(["测试", "正式"]);
 // 入口动作由两个受控触发器分别绑定，不从任务表单读取。
-const TASK_ACTION = Object.freeze({ create: "create", recalculate: "recalculate" });
+const TASK_ACTION = Object.freeze({
+  create: "create",
+  recalculate: "recalculate",
+});
 // 任务生命周期，写入与回读使用同一套值。
 const TASK_STATUS = Object.freeze({
-  pending: "待计算", running: "计算中", completed: "计算完成", failed: "计算失败", confirmed: "已确认",
+  pending: "待计算",
+  running: "计算中",
+  completed: "计算完成",
+  failed: "计算失败",
+  confirmed: "已确认",
 });
 // 顺序与任务表单选值一致，禁止跳过中间阶段。
 const TASK_PHASES = Object.freeze([
-  "01 初始化", "02 酒店处理", "03 审批处理", "04 行程关联", "05 每日核算", "06 月度汇总",
+  "01 初始化",
+  "02 酒店处理",
+  "03 审批处理",
+  "04 行程关联",
+  "05 每日核算",
+  "06 月度汇总",
 ]);
 // 01 的阶段由脚本固定，不能通过外部参数指定。
 const CURRENT_PHASE = TASK_PHASES[0];
@@ -75,11 +93,22 @@ const RUN_ID_PREFIX = "run";
 const RUN_MODE = Object.freeze({ preflight: "preflight", apply: "apply" });
 
 // 只读请求首次失败后最多再试三次，各类瞬时故障共用同一份重试次数。
-const RETRY_POLICY = Object.freeze({ method: "GET", maxRetries: 3, baseDelayMs: 500, jitterMs: 300 });
+const RETRY_POLICY = Object.freeze({
+  method: "GET",
+  maxRetries: 3,
+  baseDelayMs: 500,
+  jitterMs: 300,
+});
 // 仅对超时和连接重置等明确的瞬时网络异常重试。
-const RETRYABLE_NETWORK_CODES = new Set(["ECONNABORTED", "ETIMEDOUT", "ECONNRESET"]);
+const RETRYABLE_NETWORK_CODES = new Set([
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ECONNRESET",
+]);
 // 飞书业务层错误码：数据未就绪、内部错误、请求超时和短时限流。
-const RETRYABLE_FEISHU_CODES = new Set([1254607, 1255001, 1255040, 1254290, 99991400]);
+const RETRYABLE_FEISHU_CODES = new Set([
+  1254607, 1255001, 1255040, 1254290, 99991400,
+]);
 // 额度耗尽不是短时限流，即使返回 HTTP 429 也不重试。
 const QUOTA_EXHAUSTED = 99991403;
 
@@ -97,7 +126,8 @@ class InitializationError extends Error {}
 function requireText(args, name) {
   // 读取当前参数值并检查参数类型。
   const value = args[name];
-  if (typeof value !== "string" || !value.trim()) throw new InitializationError(`缺少参数 args.${name}`);
+  if (typeof value !== "string" || !value.trim())
+    throw new InitializationError(`缺少参数 args.${name}`);
   return value.trim();
 }
 
@@ -111,7 +141,8 @@ function requireText(args, name) {
 function requireId(args, name, pattern) {
   // 读取待校验的资源标识。
   const value = requireText(args, name);
-  if (!pattern.test(value)) throw new InitializationError(`args.${name} 格式无效`);
+  if (!pattern.test(value))
+    throw new InitializationError(`args.${name} 格式无效`);
   return value;
 }
 
@@ -124,7 +155,8 @@ function scalar(value) {
   // 处理飞书单选或多选字段返回的数组结构。
   if (Array.isArray(value)) return value.length ? scalar(value[0]) : null;
   // 处理飞书人员、关联等对象中的展示名称。
-  if (value && typeof value === "object" && typeof value.name === "string") return value.name;
+  if (value && typeof value === "object" && typeof value.name === "string")
+    return value.name;
   // 保留普通值，空值统一为 null。
   return value == null ? null : value;
 }
@@ -136,7 +168,9 @@ function scalar(value) {
  */
 function normalize(value) {
   // 非文本值不能作为成本中心名称参与匹配。
-  return typeof value === "string" ? value.normalize("NFKC").replace(/\s+/g, "") : "";
+  return typeof value === "string"
+    ? value.normalize("NFKC").replace(/\s+/g, "")
+    : "";
 }
 
 /**
@@ -149,7 +183,8 @@ function readExpectedCenters(args) {
   const centers = readTextList(args, "expected_centers");
   // 禁止同一主体以空白或全半角差异重复传入。
   const keys = centers.map(normalize);
-  if (new Set(keys).size !== centers.length) throw new InitializationError("args.expected_centers 存在重复主体");
+  if (new Set(keys).size !== centers.length)
+    throw new InitializationError("args.expected_centers 存在重复主体");
   return centers;
 }
 
@@ -169,7 +204,10 @@ function dateOnly(value, name) {
   const date = match[1];
   // 使用 UTC 零点校验日期是否真实存在，避免本地时区影响。
   const timestamp = Date.parse(`${date}T00:00:00Z`);
-  if (!Number.isFinite(timestamp) || !new Date(timestamp).toISOString().startsWith(date)) {
+  if (
+    !Number.isFinite(timestamp) ||
+    !new Date(timestamp).toISOString().startsWith(date)
+  ) {
     throw new InitializationError(`${name}日期无效`);
   }
   return date;
@@ -184,7 +222,8 @@ function dateOnly(value, name) {
 function requireDate(args, name) {
   // 先确认日期真实存在，再拒绝任何时间或时区后缀。
   const value = requireText(args, name);
-  if (dateOnly(value, `args.${name}`) !== value) throw new InitializationError(`args.${name} 必须为 YYYY-MM-DD`);
+  if (dateOnly(value, `args.${name}`) !== value)
+    throw new InitializationError(`args.${name} 必须为 YYYY-MM-DD`);
   return value;
 }
 
@@ -238,11 +277,16 @@ function readTextList(args, name) {
   const value = args[name];
   // 仅按英文逗号拆分文本，数组保持原行顺序。
   const items = typeof value === "string" ? value.split(",") : value;
-  if (!Array.isArray(items) || !items.length) throw new InitializationError(`args.${name} 必须为非空文本数组或英文逗号分隔的文本`);
+  if (!Array.isArray(items) || !items.length)
+    throw new InitializationError(
+      `args.${name} 必须为非空文本数组或英文逗号分隔的文本`,
+    );
   // Array.from 同时检查稀疏数组中的空位，只记录行号，不输出原文。
   return Array.from(items, (item, index) => {
     if (typeof item !== "string" || !item.trim()) {
-      throw new InitializationError(`args.${name} 第 ${index + 1} 项必须为非空文本`);
+      throw new InitializationError(
+        `args.${name} 第 ${index + 1} 项必须为非空文本`,
+      );
     }
     return item.trim();
   });
@@ -259,11 +303,13 @@ function parseConfig(args, definitions = RESOURCES) {
   const keys = readTextList(args, "config_keys");
   // 保持与名称列相同的行序。
   const values = readTextList(args, "config_values");
-  if (keys.length !== values.length) throw new InitializationError("基础配置名称和值的数量不一致");
+  if (keys.length !== values.length)
+    throw new InitializationError("基础配置名称和值的数量不一致");
   // 禁止同名项覆盖在先配置；外部键名不拼入日志。
   const config = new Map();
   for (const [index, key] of keys.entries()) {
-    if (config.has(key)) throw new InitializationError(`基础配置第 ${index + 1} 项名称重复`);
+    if (config.has(key))
+      throw new InitializationError(`基础配置第 ${index + 1} 项名称重复`);
     config.set(key, values[index]);
   }
   // 只按脚本声明的受控键名取值，不依赖 Base 或资源的行号。
@@ -271,7 +317,8 @@ function parseConfig(args, definitions = RESOURCES) {
     // 资源路径拼接前拒绝缺项和类型不符的标识。
     const value = config.get(key);
     if (!value) throw new InitializationError(`基础配置缺少：${key}`);
-    if (!pattern.test(value)) throw new InitializationError(`基础配置标识格式无效：${key}`);
+    if (!pattern.test(value))
+      throw new InitializationError(`基础配置标识格式无效：${key}`);
     return value;
   }
   // Base 只取自固定查找节点的配置行，不允许将访问令牌拼入请求路径。
@@ -299,9 +346,13 @@ function createLogger(prefix = "") {
   const runtime = typeof logger !== "undefined" ? logger : console;
   return {
     // 正常进度和汇总只走信息日志。
-    info(message) { runtime.info(`${prefix}${message}`); },
+    info(message) {
+      runtime.info(`${prefix}${message}`);
+    },
     // 仅接受脱敏后的错误描述，不传入原始异常对象。
-    error(message) { runtime.error(`${prefix}${message}`); },
+    error(message) {
+      runtime.error(`${prefix}${message}`);
+    },
   };
 }
 
@@ -315,20 +366,30 @@ function classifyError(response, networkCode) {
   if (!response) {
     // 只展示已知的网络错误枚举，禁止透传底层异常文本。
     const retryable = RETRYABLE_NETWORK_CODES.has(networkCode);
-    return { retryable, reason: retryable ? `网络错误 ${networkCode}` : "未收到有效响应" };
+    return {
+      retryable,
+      reason: retryable ? `网络错误 ${networkCode}` : "未收到有效响应",
+    };
   }
   // HTTP 成功和业务成功必须同时成立。
   const status = response.status;
   // 兼容数字文本，不能把 null、空串或缺失的 code 转为成功码 0。
   const rawCode = response.data?.code;
   // 飞书返回的数字错误码，用于分类和脱敏日志。
-  const code = typeof rawCode === "string" && /^\d+$/.test(rawCode) ? Number(rawCode) : rawCode;
+  const code =
+    typeof rawCode === "string" && /^\d+$/.test(rawCode)
+      ? Number(rawCode)
+      : rawCode;
   if (status >= 200 && status < 300 && code === 0) return null;
 
   // 权限不足或额度耗尽优先停止，不因 HTTP 限流而重复调用。
   const blocked = status === 401 || status === 403 || code === QUOTA_EXHAUSTED;
   // HTTP 与业务码共用一次重试决策。
-  const retryable = !blocked && (status === 429 || (status >= 500 && status < 600) || RETRYABLE_FEISHU_CODES.has(code));
+  const retryable =
+    !blocked &&
+    (status === 429 ||
+      (status >= 500 && status < 600) ||
+      RETRYABLE_FEISHU_CODES.has(code));
   // 不直接输出飞书 msg，避免暴露业务数据或凭据。
   const reason = `HTTP ${Number.isInteger(status) ? status : "未知"}，飞书 code=${Number.isSafeInteger(code) ? code : "未知"}`;
   return { retryable, reason };
@@ -342,7 +403,8 @@ function classifyError(response, networkCode) {
  */
 async function callWithRetry(fn, { method, label, logger }) {
   // 首次请求不计入重试次数，写入操作的重试次数始终为零。
-  const maxRetries = method === RETRY_POLICY.method ? RETRY_POLICY.maxRetries : 0;
+  const maxRetries =
+    method === RETRY_POLICY.method ? RETRY_POLICY.maxRetries : 0;
   // 首次请求编号为 0，重试编号从 1 开始。
   for (let attempt = 0; ; attempt += 1) {
     // HTTP 响应既可能正常返回，也可能由 Axios 异常携带。
@@ -364,9 +426,13 @@ async function callWithRetry(fn, { method, label, logger }) {
       throw new InitializationError(`${label}失败：${issue.reason}${retries}`);
     }
     // 以 500、1000、2000 毫秒为基准，加入随机抖动以错开并发请求。
-    const delayMs = RETRY_POLICY.baseDelayMs * 2 ** attempt + Math.floor(Math.random() * RETRY_POLICY.jitterMs);
-    logger.error(`${label}：${issue.reason}，${delayMs}ms 后重试（${attempt + 1}/${maxRetries}）`);
-    await new Promise(resolve => setTimeout(resolve, delayMs));
+    const delayMs =
+      RETRY_POLICY.baseDelayMs * 2 ** attempt +
+      Math.floor(Math.random() * RETRY_POLICY.jitterMs);
+    logger.error(
+      `${label}：${issue.reason}，${delayMs}ms 后重试（${attempt + 1}/${maxRetries}）`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
 }
 
@@ -380,15 +446,19 @@ function createRequest(accessToken, logger) {
   // 仅将受控的业务操作名称传给日志，不记录 URL 或请求载荷。
   return function request(method, path, label, data) {
     // 每次重试重新发起请求，交由公共函数统一检查 HTTP 和飞书错误码。
-    return callWithRetry(() => axios.request({
-      method,
-      url: `${FEISHU_CONFIG.baseURL}${path}`,
-      headers: { Authorization: `Bearer ${accessToken}` },
-      data,
-      timeout: FEISHU_CONFIG.timeout,
-      maxRedirects: FEISHU_CONFIG.maxRedirects,
-      validateStatus: () => true,
-    }), { method, label, logger });
+    return callWithRetry(
+      () =>
+        axios.request({
+          method,
+          url: `${FEISHU_CONFIG.baseURL}${path}`,
+          headers: { Authorization: `Bearer ${accessToken}` },
+          data,
+          timeout: FEISHU_CONFIG.timeout,
+          maxRedirects: FEISHU_CONFIG.maxRedirects,
+          validateStatus: () => true,
+        }),
+      { method, label, logger },
+    );
   };
 }
 
@@ -404,9 +474,20 @@ async function checkResource(request, resource) {
     throw new InitializationError(`${resource.name} 与实际表不符`);
   }
   // 在该表下精确查询业务视图，拒绝表单或分类视图。
-  const view = await request("GET", `${resource.path}/views/${resource.viewId}`, `核对${resource.name}视图`);
-  if (!view || view.id !== resource.viewId || view.name !== resource.viewName || view.type !== FEISHU_CONFIG.viewType) {
-    throw new InitializationError(`${resource.name} 的视图不是「${resource.viewName}」`);
+  const view = await request(
+    "GET",
+    `${resource.path}/views/${resource.viewId}`,
+    `核对${resource.name}视图`,
+  );
+  if (
+    !view ||
+    view.id !== resource.viewId ||
+    view.name !== resource.viewName ||
+    view.type !== FEISHU_CONFIG.viewType
+  ) {
+    throw new InitializationError(
+      `${resource.name} 的视图不是「${resource.viewName}」`,
+    );
   }
 }
 
@@ -420,7 +501,7 @@ async function checkResource(request, resource) {
  */
 async function readRows(request, resource, columns, options = {}) {
   // 接口只接收列名，类型约束用于逐页核对返回结果。
-  const names = columns.map(column => column.name);
+  const names = columns.map((column) => column.name);
   // 仅在当前调用中保存需要的列。
   const rows = [];
   // 记录 ID 用于识别重复分页，不用于匹配业务字段。
@@ -429,39 +510,69 @@ async function readRows(request, resource, columns, options = {}) {
   let revision;
   while (true) {
     // Base v3 的 field_id 查询参数支持直接传中文字段名。
-    const query = queryString({ view_id: resource.viewId, field_id: names, offset: rows.length,
-      limit: FEISHU_CONFIG.pageSize, filter: options.filter && JSON.stringify(options.filter) });
+    const query = queryString({
+      view_id: resource.viewId,
+      field_id: names,
+      offset: rows.length,
+      limit: FEISHU_CONFIG.pageSize,
+      filter: options.filter && JSON.stringify(options.filter),
+    });
     // 当前页包含列名、行矩阵、记录标识及版本号。
-    const page = await request("GET", `${resource.path}/records${query}`, `读取${resource.name}`);
-    if (!page || !Array.isArray(page.data) || !Array.isArray(page.fields) ||
-        !Array.isArray(page.record_id_list) || page.record_id_list.length !== page.data.length ||
-        typeof page.has_more !== "boolean" || (page.has_more && !page.data.length)) {
+    const page = await request(
+      "GET",
+      `${resource.path}/records${query}`,
+      `读取${resource.name}`,
+    );
+    if (
+      !page ||
+      !Array.isArray(page.data) ||
+      !Array.isArray(page.fields) ||
+      !Array.isArray(page.record_id_list) ||
+      page.record_id_list.length !== page.data.length ||
+      typeof page.has_more !== "boolean" ||
+      (page.has_more && !page.data.length)
+    ) {
       throw new InitializationError(`${resource.name} 分页数据不完整`);
     }
     if (revision == null) revision = page.rev;
-    if (!Number.isSafeInteger(revision) || revision !== page.rev) throw new InitializationError(`${resource.name} 分页版本异常`);
+    if (!Number.isSafeInteger(revision) || revision !== page.rev)
+      throw new InitializationError(`${resource.name} 分页版本异常`);
     // 按每页实际字段名称定位，不依赖字段 ID 或固定列序。
-    const indexes = names.map(name => page.fields.indexOf(name));
-    if (page.fields.length !== columns.length || indexes.includes(-1)) throw new InitializationError(`${resource.name} 返回列不符`);
+    const indexes = names.map((name) => page.fields.indexOf(name));
+    if (page.fields.length !== columns.length || indexes.includes(-1))
+      throw new InitializationError(`${resource.name} 返回列不符`);
     // 类型跟随返回列的实际位置，不在公共分页逻辑中判断具体业务字段。
     for (const [index, column] of columns.entries()) {
-      if (column.type && page.field_type_list?.[indexes[index]] !== column.type) {
-        throw new InitializationError(`${resource.name} 的${column.name}字段类型异常`);
+      if (
+        column.type &&
+        page.field_type_list?.[indexes[index]] !== column.type
+      ) {
+        throw new InitializationError(
+          `${resource.name} 的${column.name}字段类型异常`,
+        );
       }
     }
     // 按请求顺序收集每行的业务值。
     for (const [index, row] of page.data.entries()) {
       // 当前记录的唯一标识。
       const id = page.record_id_list[index];
-      if (!id || seen.has(id)) throw new InitializationError(`${resource.name} 记录标识缺失或重复`);
+      if (!id || seen.has(id))
+        throw new InitializationError(`${resource.name} 记录标识缺失或重复`);
       seen.add(id);
-      if (!Array.isArray(row) || row.length !== columns.length) throw new InitializationError(`${resource.name} 行结构异常`);
+      if (!Array.isArray(row) || row.length !== columns.length)
+        throw new InitializationError(`${resource.name} 行结构异常`);
       if (options.withId) {
         // 业务防重需要原记录标识，不能将字段值或行号当成记录标识。
-        if (typeof id !== "string" || !ID_PATTERNS.record.test(id)) throw new InitializationError("记录标识格式无效");
-        rows.push({ id, fields: Object.fromEntries(names.map((name, index) => [name, row[indexes[index]]])) });
+        if (typeof id !== "string" || !ID_PATTERNS.record.test(id))
+          throw new InitializationError("记录标识格式无效");
+        rows.push({
+          id,
+          fields: Object.fromEntries(
+            names.map((name, index) => [name, row[indexes[index]]]),
+          ),
+        });
       } else {
-        rows.push(indexes.map(position => row[position]));
+        rows.push(indexes.map((position) => row[position]));
       }
     }
     if (!page.has_more) return rows;
@@ -472,7 +583,8 @@ async function readRows(request, resource, columns, options = {}) {
 async function readTask(request, path) {
   // 任务详情使用中文列名，工作流只传记录标识。
   const data = await request("GET", path, "读取任务记录");
-  if (!data || !data.record) throw new InitializationError("任务记录不存在或不可读");
+  if (!data || !data.record)
+    throw new InitializationError("任务记录不存在或不可读");
   return data.record;
 }
 
@@ -480,25 +592,31 @@ async function readTask(request, path) {
 function validateTaskScope(record, input) {
   // 任务类型和起止日都必须与工作流绑定值一致。
   const taskType = scalar(record[TASK_FIELDS.type]);
-  if (taskType !== input.expectedTaskType) throw new InitializationError("任务类型与运行环境不一致");
+  if (taskType !== input.expectedTaskType)
+    throw new InitializationError("任务类型与运行环境不一致");
   // 只取来源自然日，避免时区变化导致日期偏移。
   const from = dateOnly(record[TASK_FIELDS.from], "任务核算开始");
   // 截止日包含当天。
   const through = dateOnly(record[TASK_FIELDS.through], "任务核算结束");
-  if (from !== input.periodFrom || through !== input.periodThrough) throw new InitializationError("任务核算日期与运行环境不一致");
+  if (from !== input.periodFrom || through !== input.periodThrough)
+    throw new InitializationError("任务核算日期与运行环境不一致");
   // 核对公式年份，月度冲突筛选沿用来源公式值。
   const year = numberText(scalar(record[TASK_FIELDS.year]));
   // 月份兼容一位或两位数字。
   const month = numberText(scalar(record[TASK_FIELDS.month]));
-  if (year !== from.slice(0, 4) || month.padStart(2, "0") !== from.slice(5, 7)) throw new InitializationError("任务年月公式值异常");
+  if (year !== from.slice(0, 4) || month.padStart(2, "0") !== from.slice(5, 7))
+    throw new InitializationError("任务年月公式值异常");
   return { taskType, from, through, year, month };
 }
 
 /** 处理、写入或推进前核对本轮归属；旧回调不能接管新任务。 */
 function assertTaskOwner(record, input, phase) {
   validateTaskScope(record, input);
-  if (scalar(record[TASK_FIELDS.status]) !== TASK_STATUS.running ||
-      scalar(record[TASK_FIELDS.runId]) !== input.runId || scalar(record[TASK_FIELDS.phase]) !== phase) {
+  if (
+    scalar(record[TASK_FIELDS.status]) !== TASK_STATUS.running ||
+    scalar(record[TASK_FIELDS.runId]) !== input.runId ||
+    scalar(record[TASK_FIELDS.phase]) !== phase
+  ) {
     throw new InitializationError("任务状态、阶段或运行编号已变化，停止处理");
   }
 }
@@ -507,7 +625,8 @@ function assertTaskOwner(record, input, phase) {
 async function advanceTask(request, path, input, verify) {
   // 由脚本自身决定后继阶段，06 的完成逻辑不能走此分支。
   const index = TASK_PHASES.indexOf(CURRENT_PHASE);
-  if (index < 0 || index >= TASK_PHASES.length - 1) throw new InitializationError("当前阶段不能推进");
+  if (index < 0 || index >= TASK_PHASES.length - 1)
+    throw new InitializationError("当前阶段不能推进");
   // 仅更新阶段，不再写入运行编号、任务状态等可能发生变化的值。
   const next = TASK_PHASES[index + 1];
   // 推进前重读任务，不使用阶段开始时的旧记录。
@@ -527,12 +646,17 @@ async function markTaskFailed(request, path, input, reason) {
   // 错误只写受控的脱敏说明，不透传接口返回或原始异常。
   const message = `${CURRENT_PHASE}：${reason}。请核对任务与执行日志后再全量重算。`;
   await request("PATCH", path, "登记任务失败", {
-    [TASK_FIELDS.status]: [TASK_STATUS.failed], [TASK_FIELDS.error]: message,
+    [TASK_FIELDS.status]: [TASK_STATUS.failed],
+    [TASK_FIELDS.error]: message,
   });
   // 校验失败写入；不重放写请求。
   const written = await readTask(request, path);
-  if (scalar(written[TASK_FIELDS.runId]) !== input.runId || scalar(written[TASK_FIELDS.phase]) !== CURRENT_PHASE ||
-      scalar(written[TASK_FIELDS.status]) !== TASK_STATUS.failed || scalar(written[TASK_FIELDS.error]) !== message) {
+  if (
+    scalar(written[TASK_FIELDS.runId]) !== input.runId ||
+    scalar(written[TASK_FIELDS.phase]) !== CURRENT_PHASE ||
+    scalar(written[TASK_FIELDS.status]) !== TASK_STATUS.failed ||
+    scalar(written[TASK_FIELDS.error]) !== message
+  ) {
     throw new InitializationError("失败状态回读不一致");
   }
 }
@@ -546,7 +670,8 @@ async function markTaskFailed(request, path, input, reason) {
 function parseTaskArgs(args, definitions = RESOURCES) {
   // 访问令牌来自受保护授权，不从基础数据表读取。
   const accessToken = requireText(args, "access_token");
-  if (/\s/.test(accessToken)) throw new InitializationError("args.access_token 格式无效");
+  if (/\s/.test(accessToken))
+    throw new InitializationError("args.access_token 格式无效");
   // 配置来自上游同批查找结果，不再重复请求基础数据表的记录。
   const { resources, configCount } = parseConfig(args, definitions);
   // 只用工作流绑定的名单核对来源，不从中补充实际成本中心。
@@ -557,15 +682,28 @@ function parseTaskArgs(args, definitions = RESOURCES) {
   const periodFrom = requireDate(args, "period_from");
   // 截止日含当天；起止日期须符合任务表年月公式的同月约束。
   const periodThrough = requireDate(args, "period_through");
-  if (periodFrom > periodThrough) throw new InitializationError("核算结束日期不能早于开始日期");
-  if (periodFrom.slice(0, 7) !== periodThrough.slice(0, 7)) throw new InitializationError("核算起止日期必须在同一自然月");
+  if (periodFrom > periodThrough)
+    throw new InitializationError("核算结束日期不能早于开始日期");
+  if (periodFrom.slice(0, 7) !== periodThrough.slice(0, 7))
+    throw new InitializationError("核算起止日期必须在同一自然月");
   // 类型由负责人在工作流侧固定，不能使用任务记录本身作为预期值。
   const expectedTaskType = requireText(args, "expected_task_type");
-  if (!TASK_TYPES.includes(expectedTaskType)) throw new InitializationError("args.expected_task_type 不是有效的任务类型");
+  if (!TASK_TYPES.includes(expectedTaskType))
+    throw new InitializationError("args.expected_task_type 不是有效的任务类型");
   // 所有阶段共用只读默认值，字符串不能作为写入授权。
-  if (args.apply !== undefined && typeof args.apply !== "boolean") throw new InitializationError("args.apply 必须为布尔值");
-  return { accessToken, resources, configCount, expectedCenters, recordId, periodFrom, periodThrough, expectedTaskType,
-    apply: args.apply === true };
+  if (args.apply !== undefined && typeof args.apply !== "boolean")
+    throw new InitializationError("args.apply 必须为布尔值");
+  return {
+    accessToken,
+    resources,
+    configCount,
+    expectedCenters,
+    recordId,
+    periodFrom,
+    periodThrough,
+    expectedTaskType,
+    apply: args.apply === true,
+  };
 }
 
 /**
@@ -576,14 +714,20 @@ function parseTaskArgs(args, definitions = RESOURCES) {
  */
 async function readCostCenters(request, input) {
   // 不读取报销人或其他关联字段。
-  const rows = await readRows(request, input.resources.cost_center, COST_CENTER_FIELDS);
+  const rows = await readRows(
+    request,
+    input.resources.cost_center,
+    COST_CENTER_FIELDS,
+  );
   // 每个允许的名称只匹配一次，不按顺序比较。
   const remaining = new Set(input.expectedCenters.map(normalize));
   // 来源主体逐项匹配并移除，空值、重复和越界一律停止。
   for (const [name] of rows) {
-    if (!remaining.delete(normalize(name))) throw new InitializationError("成本中心来源存在空值、重复或范围外主体");
+    if (!remaining.delete(normalize(name)))
+      throw new InitializationError("成本中心来源存在空值、重复或范围外主体");
   }
-  if (remaining.size) throw new InitializationError("成本中心来源缺少工作流指定的主体");
+  if (remaining.size)
+    throw new InitializationError("成本中心来源缺少工作流指定的主体");
   return rows.map(([name]) => name);
 }
 
@@ -595,15 +739,24 @@ async function readCostCenters(request, input) {
 function validateAttachment(attachments) {
   // 任务表只支持一份完整账单，不允许静默忽略额外附件。
   const { count, extension } = ATTACHMENT_RULES;
-  if (!Array.isArray(attachments) || attachments.length !== count || !attachments[0]) {
+  if (
+    !Array.isArray(attachments) ||
+    attachments.length !== count ||
+    !attachments[0]
+  ) {
     throw new InitializationError(`酒店账单必须包含 ${count} 个附件`);
   }
   // 扩展名不区分大小写，保留原名用于写入前复核。
   const { name, size } = attachments[0];
-  if (typeof name !== "string" || name.length <= extension.length || !name.toLowerCase().endsWith(extension)) {
+  if (
+    typeof name !== "string" ||
+    name.length <= extension.length ||
+    !name.toLowerCase().endsWith(extension)
+  ) {
     throw new InitializationError(`酒店账单必须是 ${extension} 文件`);
   }
-  if (!Number.isSafeInteger(size) || size <= 0) throw new InitializationError("酒店账单附件大小无效");
+  if (!Number.isSafeInteger(size) || size <= 0)
+    throw new InitializationError("酒店账单附件大小无效");
   return { name, size };
 }
 
@@ -615,7 +768,12 @@ function assertSameAttachment(original, latest) {
   validateAttachment(latest[TASK_FIELDS.attachment]);
   // 比对附件标识，防止同名同大小文件被替换。
   const after = latest[TASK_FIELDS.attachment][0];
-  if (!before.file_token || before.file_token !== after.file_token || before.name !== after.name || before.size !== after.size) {
+  if (
+    !before.file_token ||
+    before.file_token !== after.file_token ||
+    before.name !== after.name ||
+    before.size !== after.size
+  ) {
     throw new InitializationError("酒店账单已变化或无法确认附件标识");
   }
 }
@@ -628,20 +786,34 @@ function parseArgs(args) {
   const input = parseTaskArgs(args);
   // 入口只接受受控触发器指定的动作，不根据当前记录状态猜测启动意图。
   const action = requireText(args, "action");
-  if (!Object.values(TASK_ACTION).includes(action)) throw new InitializationError("args.action 无效");
+  if (!Object.values(TASK_ACTION).includes(action))
+    throw new InitializationError("args.action 无效");
   // 重算必须携带点击当时的旧编号；新建不允许传入已有运行编号。
-  const previousRunId = action === TASK_ACTION.recalculate ? requireId(args, "run_id", ID_PATTERNS.run) : null;
-  if (action === TASK_ACTION.create && args.run_id != null && args.run_id !== "") {
-    throw new InitializationError("首次计算请移除 args.run_id，由 01 生成新编号");
+  const previousRunId =
+    action === TASK_ACTION.recalculate
+      ? requireId(args, "run_id", ID_PATTERNS.run)
+      : null;
+  if (
+    action === TASK_ACTION.create &&
+    args.run_id != null &&
+    args.run_id !== ""
+  ) {
+    throw new InitializationError(
+      "首次计算请移除 args.run_id，由 01 生成新编号",
+    );
   }
   // 预检生成的候选编号不落表，后续阶段只能使用实际写入的编号。
   const runId = makeRunId();
-  if (runId === previousRunId) throw new InitializationError("本轮运行编号与上一轮重复");
+  if (runId === previousRunId)
+    throw new InitializationError("本轮运行编号与上一轮重复");
   return { ...input, action, previousRunId, runId };
 }
 
 /** 首次提交只能认领空闲新任务；按钮只允许重算点击时的上一轮终态。 */
 function validateTask(record, input) {
+  // 即使触发器误投递补录表单或覆盖按钮事件，也不得认领、发放或写回失败。
+  if (!TASK_TYPES.includes(scalar(record[TASK_FIELDS.type])))
+    throw new InitializationError("01 仅接受测试或正式核算任务，补录请使用 00");
   // 类型、起止日和年月公式校验不因重算而放宽。
   const scope = validateTaskScope(record, input);
   // 当前任务状态决定入口是否可用。
@@ -649,43 +821,80 @@ function validateTask(record, input) {
   // 旧编号只用于校验事件是否过期，绝不沿用。
   const runId = scalar(record[TASK_FIELDS.runId]);
   if (input.action === TASK_ACTION.create) {
-    if (status !== TASK_STATUS.pending || runId || scalar(record[TASK_FIELDS.phase])) {
+    if (
+      status !== TASK_STATUS.pending ||
+      runId ||
+      scalar(record[TASK_FIELDS.phase])
+    ) {
       throw new InitializationError("首次计算只允许未占用的待计算任务");
     }
   } else {
     if (![TASK_STATUS.completed, TASK_STATUS.failed].includes(status)) {
-      throw new InitializationError("全量覆盖计算只允许计算完成或计算失败的任务");
+      throw new InitializationError(
+        "全量覆盖计算只允许计算完成或计算失败的任务",
+      );
     }
-    if (runId !== input.previousRunId) throw new InitializationError("重算事件已过期，请重新核对原任务");
+    if (runId !== input.previousRunId)
+      throw new InitializationError("重算事件已过期，请重新核对原任务");
   }
-  return { ...scope, attachment: validateAttachment(record[TASK_FIELDS.attachment]) };
+  return {
+    ...scope,
+    attachment: validateAttachment(record[TASK_FIELDS.attachment]),
+  };
 }
 
 /** 只投影任务状态，检查同类型同年月的运行中或已确认任务，不读取其他任务的业务明细。 */
 async function checkMonth(request, input, task, claimed) {
   // 单选用选项交集，公式年月按来源文本比较；不可用核算起止日代替整月冲突检查。
-  const filter = { logic: "and", conditions: [
-    [TASK_FIELDS.type, "intersects", [task.taskType]],
-    [TASK_FIELDS.year, "==", task.year],
-    [TASK_FIELDS.month, "==", task.month],
-    [TASK_FIELDS.status, "intersects", [TASK_STATUS.running, TASK_STATUS.confirmed]],
-  ] };
+  const filter = {
+    logic: "and",
+    conditions: [
+      [TASK_FIELDS.type, "intersects", [task.taskType]],
+      [TASK_FIELDS.year, "==", task.year],
+      [TASK_FIELDS.month, "==", task.month],
+      [
+        TASK_FIELDS.status,
+        "intersects",
+        [TASK_STATUS.running, TASK_STATUS.confirmed],
+      ],
+    ],
+  };
   // 认领前应为空，认领后只能命中本条；两条已足以判定冲突，无需翻页。
   const resource = input.resources.task;
-  // 查询限定全部任务视图，不能使用按人员筛选的视图。
-  const query = queryString({ view_id: resource.viewId, field_id: TASK_FIELDS.status,
-    filter: JSON.stringify(filter), offset: 0, limit: 2 });
+  // 查询限定任务表的默认表格视图，不能使用按人员筛选的视图。
+  const query = queryString({
+    view_id: resource.viewId,
+    field_id: TASK_FIELDS.status,
+    filter: JSON.stringify(filter),
+    offset: 0,
+    limit: 2,
+  });
   // 读取失败或结构不完整时禁止按无冲突放行。
-  const page = await request("GET", `${resource.path}/records${query}`, "核对同月任务");
-  if (!page || !Array.isArray(page.data) || !Array.isArray(page.record_id_list) ||
-      page.data.length !== page.record_id_list.length || typeof page.has_more !== "boolean" ||
-      !Array.isArray(page.fields) || page.fields.length !== 1 || page.fields[0] !== TASK_FIELDS.status) {
+  const page = await request(
+    "GET",
+    `${resource.path}/records${query}`,
+    "核对同月任务",
+  );
+  if (
+    !page ||
+    !Array.isArray(page.data) ||
+    !Array.isArray(page.record_id_list) ||
+    page.data.length !== page.record_id_list.length ||
+    typeof page.has_more !== "boolean" ||
+    !Array.isArray(page.fields) ||
+    page.fields.length !== 1 ||
+    page.fields[0] !== TASK_FIELDS.status
+  ) {
     throw new InitializationError("同月任务查询结果不完整");
   }
   if (page.has_more || page.data.length > (claimed ? 1 : 0)) {
     throw new InitializationError("同类型同月已有计算中或已确认的任务");
   }
-  if (claimed && (page.record_id_list[0] !== input.recordId || scalar(page.data[0]?.[0]) !== TASK_STATUS.running)) {
+  if (
+    claimed &&
+    (page.record_id_list[0] !== input.recordId ||
+      scalar(page.data[0]?.[0]) !== TASK_STATUS.running)
+  ) {
     throw new InitializationError("无法确认本轮任务是同类型同月唯一运行任务");
   }
 }
@@ -695,29 +904,41 @@ async function initializeTask(request, path, input, original, task, logger) {
   // 在同月检查之后重新核对当前行，不使用过期的预检结果覆盖任务。
   const latest = await readTask(request, path);
   validateTask(latest, input);
-  if (scalar(latest[TASK_FIELDS.status]) !== scalar(original[TASK_FIELDS.status]) ||
-      scalar(latest[TASK_FIELDS.phase]) !== scalar(original[TASK_FIELDS.phase])) {
+  if (
+    scalar(latest[TASK_FIELDS.status]) !==
+      scalar(original[TASK_FIELDS.status]) ||
+    scalar(latest[TASK_FIELDS.phase]) !== scalar(original[TASK_FIELDS.phase])
+  ) {
     throw new InitializationError("认领前任务状态或阶段已变化");
   }
   assertSameAttachment(original, latest);
   try {
     // 首次计算和覆盖重算都从 01 开始，不清空原结果、公式、附件及人工字段。
     await request("PATCH", path, "认领初始化任务", {
-      [TASK_FIELDS.runId]: input.runId, [TASK_FIELDS.status]: [TASK_STATUS.running],
-      [TASK_FIELDS.phase]: [CURRENT_PHASE], [TASK_FIELDS.error]: null,
+      [TASK_FIELDS.runId]: input.runId,
+      [TASK_FIELDS.status]: [TASK_STATUS.running],
+      [TASK_FIELDS.phase]: [CURRENT_PHASE],
+      [TASK_FIELDS.error]: null,
     });
     assertTaskOwner(await readTask(request, path), input, CURRENT_PHASE);
     // 双重检查能发现可见冲突，但不能代替调度入口的串行化。
     await checkMonth(request, input, task, true);
-    await advanceTask(request, path, input, record => assertSameAttachment(original, record));
+    await advanceTask(request, path, input, (record) =>
+      assertSameAttachment(original, record),
+    );
     logger.info(`已交接至${TASK_PHASES[1]}`);
   } catch (error) {
     // 认领结果不明时先回读；未经确认的归属不能写失败，也不能重放原请求。
-    const reason = error instanceof InitializationError ? error.message : "初始化出现未预期错误";
+    const reason =
+      error instanceof InitializationError
+        ? error.message
+        : "初始化出现未预期错误";
     try {
       await markTaskFailed(request, path, input, reason);
     } catch {
-      throw new InitializationError(`${reason}；未确认本轮失败登记，请人工核对当前阶段和运行编号`);
+      throw new InitializationError(
+        `${reason}；未确认本轮失败登记，请人工核对当前阶段和运行编号`,
+      );
     }
     throw error;
   }
@@ -763,8 +984,14 @@ module.exports = async function main(args) {
     await checkResource(request, input.resources.config);
     // 基础配置表已核对，仅检查其余六对表和业务视图。
     const resources = Object.values(input.resources);
-    await Promise.all(resources.filter(item => item !== input.resources.config).map(resource => checkResource(request, resource)));
-    logger.info(`配置核对通过，配置=${input.configCount} 项，表和视图=${resources.length} 对`);
+    await Promise.all(
+      resources
+        .filter((item) => item !== input.resources.config)
+        .map((resource) => checkResource(request, resource)),
+    );
+    logger.info(
+      `配置核对通过，配置=${input.configCount} 项，表和视图=${resources.length} 对`,
+    );
     // 成本中心通过后再读取指定任务。
     const centerCount = (await readCostCenters(request, input)).length;
     // 精确定位单条任务，预检、写入和回读使用同一路径。
@@ -776,7 +1003,8 @@ module.exports = async function main(args) {
     // 预检也检查同月冲突，以便在不改动任务时发现调度问题。
     await checkMonth(request, input, task, false);
     logger.info(`任务和附件预检通过，成本中心=${centerCount}`);
-    if (input.apply) await initializeTask(request, taskPath, input, record, task, logger);
+    if (input.apply)
+      await initializeTask(request, taskPath, input, record, task, logger);
     // 写入模式下，只有回读一致才会执行到此处。
     const durationMs = Date.now() - started;
     logger.info(`初始化完成，写入=${input.apply}，耗时=${durationMs}ms`);
@@ -799,7 +1027,10 @@ module.exports = async function main(args) {
     };
   } catch (error) {
     // 只记录已脱敏的终止原因，不能把底层原始异常交给工作流。
-    const terminal = error instanceof InitializationError ? error : new InitializationError("初始化出现未预期错误");
+    const terminal =
+      error instanceof InitializationError
+        ? error
+        : new InitializationError("初始化出现未预期错误");
     logger.error(terminal.message);
     throw terminal;
   }
